@@ -18,9 +18,12 @@ ROUTES = {
 }
 
 class D1DecisionModel:
-    def __init__(self, path: Path, *, threshold=.75, model=None):
+    def __init__(self, path: Path, *, threshold=.75, model=None, device="cpu", manager=None):
         if not .5 <= threshold <= 1: raise ValueError('Invalid decision threshold')
         self.path = Path(path); self.threshold = threshold; self._model = model
+        self.device = device; self.manager = manager
+        if manager is not None and device == "cuda":
+            manager.register("decision", self.unload, lambda: self._model is not None)
 
     def _get_model(self):
         if self._model is None:
@@ -29,10 +32,23 @@ class D1DecisionModel:
             if not self.path.is_dir(): raise FileNotFoundError(self.path)
             # The pinned upstream model supplies custom Python code; review before provisioning.
             self._model = AutoModel.from_pretrained(str(self.path.resolve()),
-                trust_remote_code=True, local_files_only=True, dtype=torch.float32).to('cpu').eval()
+                trust_remote_code=True, local_files_only=True, dtype=torch.bfloat16 if self.device == 'cuda' else torch.float32).to(self.device).eval()
         return self._model
 
+    def unload(self):
+        self._model = None
+        import gc
+        gc.collect()
+        if self.device == 'cuda':
+            import torch
+            torch.cuda.empty_cache()
+
     def _choose(self, state, name, instructions, criteria):
+        if self.manager is not None and self.device == 'cuda':
+            return self.manager.run('decision', lambda: self._choose_impl(state, name, instructions, criteria))
+        return self._choose_impl(state, name, instructions, criteria)
+
+    def _choose_impl(self, state, name, instructions, criteria):
         model = self._get_model()
         # Never silently assess truncated evidence. Reserve room for decision options.
         if hasattr(model, 'tokenizer'):

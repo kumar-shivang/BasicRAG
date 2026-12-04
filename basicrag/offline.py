@@ -6,13 +6,16 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
-MODEL = 'lfm2.5:8b'
+MODEL = 'lfm3:1.7b'
+VISION_MODEL = 'lfm3-vl:2b'
+OLLAMA_MODELS = (MODEL, VISION_MODEL)
 BASE_URL = 'http://127.0.0.1:11434'
 # d1 uses repository-supplied code. Pin an explicit revision; review it before use.
 ARTIFACTS = {
-    'decision': ('LiquidAI/d1-omni-600M', '82033ff9b8efa395f7c1e1ec43477bee518629f2'),
+    'decision': ('LiquidAI/d1-2B', 'cfe5760ff5d5998f91d9ac56bd4b2dbd96996d41'),
     'embedding': ('Qwen/Qwen3-Embedding-0.6B', None),
     'reranker': ('BAAI/bge-reranker-v2-m3', None),
 }
@@ -26,14 +29,27 @@ def ollama(path, payload=None):
     # Fixed loopback endpoint, no proxies or automatic cloud fallback.
     data = None if payload is None else json.dumps(payload).encode()
     request = Request(BASE_URL+path, data=data, headers={'Content-Type':'application/json'})
-    with build_opener(ProxyHandler({})).open(request, timeout=60) as response:
-        return json.load(response)
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=180) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        raise RuntimeError(f'Ollama HTTP {exc.code}: {exc.read().decode(errors="replace")}') from exc
 
-def installed_model():
-    return any(m.get('name')==MODEL or m.get('model')==MODEL for m in ollama('/api/tags')['models'])
+def installed_model(model=MODEL):
+    return any(model in (m.get('name'), m.get('model')) for m in ollama('/api/tags')['models'])
+
+def resident_model(model):
+    return any(model in (m.get('name'), m.get('model')) for m in ollama('/api/ps')['models'])
+
+def unload_model(model):
+    ollama('/api/generate', {'model':model,'keep_alive':0,'stream':False})
+
+def register_ollama(manager):
+    for model in OLLAMA_MODELS:
+        manager.register(model, lambda m=model: unload_model(m), lambda m=model: resident_model(m))
 
 def unload_llm():
-    ollama('/api/generate', {'model':MODEL,'keep_alive':0,'stream':False})
+    unload_model(MODEL)
 
 @contextlib.contextmanager
 def session_lock():
@@ -46,12 +62,15 @@ def session_lock():
         yield
 
 @contextlib.contextmanager
-def generation_session():
+def generation_session(manager=None):
     if not installed_model(): raise RuntimeError(f'Missing local Ollama model {MODEL}; provision first')
     from langchain_ollama import ChatOllama
     # Keep one model resident across planner and answer calls; unload even on exceptions.
     model=ChatOllama(model=MODEL, base_url=BASE_URL, temperature=0, num_ctx=16384,
                      num_predict=1024, keep_alive='120s', client_kwargs={'trust_env':False})
+    if manager is not None:
+        from .residency import ManagedChat
+        model = ManagedChat(model, manager, MODEL)
     try: yield model
     finally:
         try: unload_llm()
@@ -64,12 +83,16 @@ def prepare(root: Path):
     from huggingface_hub import snapshot_download, HfApi
     root.mkdir(parents=True,exist_ok=True)
     manifest={}
+    old_manifest = root/'manifest.json'
+    if (root/'decision').exists() and (not old_manifest.exists() or json.loads(old_manifest.read_text()).get('decision',{}).get('repo') != ARTIFACTS['decision'][0]):
+        raise ValueError('Old or incomplete decision artifacts: choose a fresh --models directory')
     for name,(repo,revision) in ARTIFACTS.items():
         revision = revision or HfApi().model_info(repo).sha
         snapshot_download(repo_id=repo, revision=revision, local_dir=root/name)
         manifest[name]={'repo':repo,'revision':revision}
     subprocess.run(['docling-tools','models','download','--output-dir',str(root/'docling')],check=True)
-    subprocess.run(['ollama','pull',MODEL],check=True,env={**os.environ,'OLLAMA_HOST':BASE_URL})
+    for model in OLLAMA_MODELS:
+        subprocess.run(['ollama','pull',model],check=True,env={**os.environ,'OLLAMA_HOST':BASE_URL})
     (root/'manifest.json').write_text(json.dumps(manifest,indent=2))
 
 
@@ -85,8 +108,14 @@ def doctor(root: Path):
         if importlib.util.find_spec(mod) is None: problems.append(f'Missing Python dependency: {mod}')
     if not shutil.which('tesseract'): problems.append('Missing Tesseract executable')
     try:
-        if not installed_model(): problems.append(f'Missing Ollama model: {MODEL}')
+        for model in OLLAMA_MODELS:
+            if not installed_model(model): problems.append(f'Missing Ollama model: {model}')
     except Exception as exc: problems.append(f'Local Ollama unavailable: {exc}')
+    if (root/'manifest.json').is_file():
+        try:
+            manifest = json.loads((root/'manifest.json').read_text())
+            if manifest.get('decision',{}).get('repo') != ARTIFACTS['decision'][0]: problems.append('Old decision artifacts: run prepare with a new models directory')
+        except (ValueError, OSError) as exc: problems.append(f'Invalid manifest: {exc}')
     return problems
 
 
