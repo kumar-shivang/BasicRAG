@@ -10,7 +10,7 @@ dependencies = ["langchain>=1,<2", "langgraph>=1,<2", "langchain-text-splitters>
 ocr = ["pytesseract", "pillow", "pymupdf"]
 tables = ["docling>=2,<3"]
 rerank = ["sentence-transformers>=3,<6"]
-offline = ["sentence-transformers>=6,<7", "transformers>=5.15,<6", "torch", "torchvision", "soundfile", "huggingface-hub", "docling>=2,<3", "pytesseract", "pillow", "pymupdf"]
+offline = ["sentence-transformers>=6,<7", "transformers==5.22.2", "torch", "torchvision", "soundfile", "huggingface-hub", "docling>=2,<3", "pytesseract", "pillow", "pymupdf"]
 test = ["pytest"]
 [project.scripts]
 basicrag = "basicrag.cli:main"

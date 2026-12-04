@@ -65,9 +65,9 @@ def session_lock():
 def generation_session(manager=None):
     if not installed_model(): raise RuntimeError(f'Missing local Ollama model {MODEL}; provision first')
     from langchain_ollama import ChatOllama
-    # Keep one model resident across planner and answer calls; unload even on exceptions.
+    # Keep the generation budget available for tool calls and the visible answer.
     model=ChatOllama(model=MODEL, base_url=BASE_URL, temperature=0, num_ctx=16384,
-                     num_predict=1024, keep_alive='120s', client_kwargs={'trust_env':False})
+                     num_predict=1024, reasoning=False, keep_alive='120s', client_kwargs={'trust_env':False})
     if manager is not None:
         from .residency import ManagedChat
         model = ManagedChat(model, manager, MODEL)

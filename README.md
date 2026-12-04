@@ -21,7 +21,7 @@ OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 ollama serve
 basicrag prepare
 ```
 
-`prepare` downloads HF snapshots into `models/`, records their revisions in `models/manifest.json`, runs the Docling artifact downloader, and pulls both local Ollama models. d1 custom model code is pinned to revision `cfe5760ff5d5998f91d9ac56bd4b2dbd96996d41`; review that code and the model license before executing it. Other HF revisions are resolved and recorded when provisioning. Ollama tags and Docling artifacts are not yet cryptographically pinned. Copy `models/`, the Ollama model store, dependencies and system packages to the air-gapped machine (or prepare there before disconnecting). The ZIP does not include weights, packages, or Ollama itself.
+`prepare` downloads HF snapshots into `models/`, records their revisions in `models/manifest.json`, runs the Docling artifact downloader, and pulls both local Ollama models. d1 custom model code is pinned to revision `cfe5760ff5d5998f91d9ac56bd4b2dbd96996d41`; review that code and the model license before executing it. The offline extra pins Transformers 5.22.2 for compatibility with this revision. Other HF revisions are resolved and recorded when provisioning. Ollama tags and Docling artifacts are not yet cryptographically pinned. Copy `models/`, the Ollama model store, dependencies and system packages to the air-gapped machine (or prepare there before disconnecting). The ZIP does not include weights, packages, or Ollama itself.
 
 ### Offline use
 

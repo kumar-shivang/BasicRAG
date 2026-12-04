@@ -36,6 +36,7 @@ def test_unload_on_exception(monkeypatch):
     with pytest.raises(RuntimeError):
         with generation_session() as m:
             assert m['base_url']=='http://127.0.0.1:11434'
+            assert m['reasoning'] is False
             raise RuntimeError('failed')
     assert events==['unload']
 
