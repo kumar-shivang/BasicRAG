@@ -49,3 +49,38 @@ def test_offline_flags(monkeypatch):
         monkeypatch.delenv(key,raising=False)
     offline_env()
     assert os.environ['HF_HUB_OFFLINE']=='1' and os.environ['LANGSMITH_TRACING']=='false'
+
+
+def test_cuda_embeddings_use_the_residency_manager(tmp_path, monkeypatch):
+    from basicrag.local_models import LocalEmbedder
+    from basicrag.residency import Residency
+
+    manager = Residency()
+    events = []
+
+    class FakeVectors(list):
+        def tolist(self):
+            return [value.tolist() for value in self]
+
+    class FakeSentenceTransformer:
+        def __init__(self, path, *, device, **kwargs):
+            events.append(device)
+
+        def encode(self, texts, **kwargs):
+            assert manager.active == {"embedding"}
+            return FakeVectors(SimpleNamespace(tolist=lambda: [1.0]) for _ in texts)
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(
+        SentenceTransformer=FakeSentenceTransformer,
+    ))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+        cuda=SimpleNamespace(empty_cache=lambda: events.append("empty_cache")),
+    ))
+
+    embedder = LocalEmbedder(tmp_path, device="cuda", manager=manager)
+    assert embedder.embed_documents(["sample"]) == [[1.0]]
+    assert embedder.embed_query("sample") == [1.0]
+    assert manager.models["embedding"].resident()
+    manager.models["embedding"].unload()
+    assert not manager.models["embedding"].resident()
+    assert events == ["cuda", "empty_cache"]

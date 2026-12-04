@@ -9,6 +9,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--db',type=Path,default=Path('corpus.sqlite'))
     parser.add_argument('--models',type=Path,default=Path('models'))
+    parser.add_argument('--embedding-device', choices=['cpu', 'cuda'], default='cpu')
     sub=parser.add_subparsers(dest='command',required=True)
     idx=sub.add_parser('index'); idx.add_argument('paths',nargs='+',type=Path); idx.add_argument('--skip-tables',action='store_true'); idx.add_argument('--table-device',choices=['cpu','cuda'],default='cuda')
     idx.add_argument('--skip-captions',action='store_true')
@@ -43,7 +44,8 @@ def main():
         from .providers import LocalOCR
         from .store import Corpus
         from .tables.catalog import TableCatalog
-        embeddings=LocalEmbedder(root/'embedding'); reranker=LocalReranker(root/'reranker')
+        embeddings = LocalEmbedder(root/'embedding', device=args.embedding_device, manager=manager)
+        reranker = LocalReranker(root/'reranker')
         corpus=Corpus(args.db,embeddings,embedding_identity(root),reranker)
         tables=TableCatalog(corpus.db,args.db.with_suffix('.tables'),embeddings,reranker)
         try:
