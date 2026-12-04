@@ -3,13 +3,14 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "basicrag"
-version = "0.2.0"
+version = "0.3.0"
 requires-python = ">=3.11"
-dependencies = ["langchain>=1,<2", "langgraph>=1,<2", "langchain-text-splitters>=1,<2", "langchain-openai>=1,<2", "pydantic>=2,<3", "duckdb>=1.2,<2"]
+dependencies = ["langchain>=1,<2", "langgraph>=1,<2", "langchain-text-splitters>=1,<2", "langchain-ollama>=1,<2", "pydantic>=2,<3", "duckdb>=1.2,<2"]
 [project.optional-dependencies]
 ocr = ["pytesseract", "pillow", "pymupdf"]
 tables = ["docling>=2,<3"]
 rerank = ["sentence-transformers>=3,<6"]
+offline = ["sentence-transformers>=6,<7", "transformers>=5.15,<6", "torch", "torchvision", "soundfile", "huggingface-hub", "docling>=2,<3", "pytesseract", "pillow", "pymupdf"]
 test = ["pytest"]
 [project.scripts]
 basicrag = "basicrag.cli:main"

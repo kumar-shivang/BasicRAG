@@ -1,3 +1,6 @@
+import pytest
+pytest.importorskip("langchain_core")
+pytest.importorskip("langchain_text_splitters")
 from langchain_core.embeddings import Embeddings
 from basicrag.store import Corpus
 from basicrag.providers import LocalOCR

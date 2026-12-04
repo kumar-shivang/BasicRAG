@@ -81,7 +81,7 @@ GUIDANCE={
 
 def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=6,
                 max_scan_chars=100_000, tables=None, agent_model=None,
-                max_calls=24, max_evidence_chars=100_000):
+                max_calls=24, max_evidence_chars=100_000, max_history_chars=48000):
     if min(max_rounds,max_calls,max_evidence_chars,max_scan_chars)<1:
         raise ValueError('Budgets must be positive')
     tools=build_tools(corpus,tables)
@@ -101,6 +101,9 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                 'rounds':0,'calls':0,'evidence':[],'trace':[f'route:{d.mode}'],'stopped':False}
 
     def plan(s):
+        if sum(len(str(m.content)) for m in s['messages']) > max_history_chars:
+            from langchain_core.messages import AIMessage
+            return {'messages':s['messages']+[AIMessage(content='History budget exhausted')],'stopped':True}
         response=agent.invoke(s['messages'])
         return {'messages':s['messages']+[response],'rounds':s['rounds']+1}
 
@@ -173,7 +176,7 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
     graph.add_edge(START,'route')
     graph.add_conditional_edges('route',lambda s:'generate' if s['decision'].mode=='direct' else 'scan' if s['decision'].mode=='summary' else 'plan', {n:n for n in ('generate','scan','plan')})
     graph.add_conditional_edges('plan',lambda s:'tools' if s['messages'][-1].tool_calls else 'assess',{'tools':'tools','assess':'assess'})
-    graph.add_conditional_edges('tools',lambda s:'assess' if budget(s) else 'plan',{'assess':'assess','plan':'plan'})
+    graph.add_edge('tools','assess')
     graph.add_conditional_edges('assess',lambda s:'generate' if s['sufficient'] or budget(s) else 'plan',{'generate':'generate','plan':'plan'})
     graph.add_edge('scan','generate'); graph.add_edge('generate',END)
     return graph.compile()

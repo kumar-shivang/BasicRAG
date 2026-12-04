@@ -5,7 +5,8 @@ import re
 import sqlite3
 from pathlib import Path
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from .providers import OCR, Embeddings
+from .providers import OCR
+from langchain_core.embeddings import Embeddings
 from .retrieval import fuse
 
 class Corpus:
