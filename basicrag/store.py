@@ -6,12 +6,14 @@ import sqlite3
 from pathlib import Path
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from .providers import OCR, Embeddings
+from .retrieval import fuse
 
 class Corpus:
-    def __init__(self, db: Path, embedder: Embeddings, embedding_id: str):
+    def __init__(self, db: Path, embedder: Embeddings, embedding_id: str, reranker=None):
         self.db = sqlite3.connect(db)
         self.db.row_factory = sqlite3.Row
         self.embedder = embedder
+        self.reranker = reranker
         self.db.executescript('''
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE IF NOT EXISTS pages(doc TEXT, page INTEGER, text TEXT, PRIMARY KEY(doc,page));
@@ -67,9 +69,5 @@ class Corpus:
         return [{key:r[key] for key in ('id','doc','page','start','text')} for r in rows]
 
     def hybrid(self, query: str, k=8):
-        scores, items = {}, {}
-        for results in (self.search(query,k*2),self.semantic(query,k*2)):
-            for rank,r in enumerate(results,1):
-                items[r['id']]=r
-                scores[r['id']]=scores.get(r['id'],0)+1/(60+rank)
-        return [items[i] for i in sorted(scores,key=scores.get,reverse=True)[:k]]
+        n=max(30,k*3)
+        return fuse(query,[self.search(query,n),self.semantic(query,n)],k,self.reranker)
