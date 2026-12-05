@@ -335,12 +335,13 @@ def test_comparison_searches_and_verifies_each_side_separately(recover_beta):
     assert 'appears in the index' not in result['answer']
 
 
-def test_comparison_answer_uses_verified_facts_from_multiple_windows():
+@pytest.mark.parametrize('beta_supported', [False, True])
+def test_comparison_answer_uses_verified_facts_from_multiple_windows(beta_supported):
     question = 'Compare how Alpha and Beta improve efficiency.'
     payload = workflow.answer_payload(question, 'compare', [
         {'doc': 'alpha.pdf', 'page': 2, 'text': 'Alpha skips duplicate blocks. This reduces its disk use.'},
         {'doc': 'alpha.pdf', 'page': 3, 'text': 'Alpha also reuses a shared cache.'},
-        {'doc': 'beta.pdf', 'page': 4, 'text': 'pne I2 143.44 27 see _' },
+        {'doc': 'beta.pdf', 'page': 4, 'text': 'Beta caches every result.' if beta_supported else 'pne I2 143.44 27 see _'},
     ], [])
     sides = [(ComparisonSide(subject='Alpha', question='How does Alpha improve efficiency?', query='Alpha'), ['E1', 'E2']),
              (ComparisonSide(subject='Beta', question='How does Beta improve efficiency?', query='Beta'), ['E3'])]
@@ -348,7 +349,15 @@ def test_comparison_answer_uses_verified_facts_from_multiple_windows():
 
     class Model:
         def invoke(self, messages, *, format):
-            windows = json.loads(messages[-1][1])['windows']
+            data = json.loads(messages[-1][1])
+            if 'claims' in format['properties']:
+                assert 'Beta caches every result.' in data['verified_facts']
+                return AIMessage(content=json.dumps({'claims': [
+                    {'text': 'Both skip duplicate blocks.', 'sources': ['E1.1', 'E2.1'], 'section': 'comparison'},
+                    {'text': 'Alpha skips duplicates, while Beta caches results.', 'sources': ['E1.1', 'E3.1'],
+                     'section': 'comparison'},
+                ], 'complete': True, 'missing': []}))
+            windows = data['windows']
             marker = windows[0]['id']
             facts = {
                 'E1': [{'window': 'E1', 'aspect': 'effect', 'fact': 'Skipping duplicate blocks reduces Alpha’s disk use.'},
@@ -360,16 +369,20 @@ def test_comparison_answer_uses_verified_facts_from_multiple_windows():
 
     def verify(side_question, fact, source):
         checked.append((side_question, source['page']))
-        return 'unsupported' if source['page'] == 4 else 'supported'
+        return 'unsupported' if source['page'] == 4 and not beta_supported else 'supported'
 
-    result = workflow.generate_grounded(Model(), payload, lambda *args: False, lambda *args: False,
+    result = workflow.generate_grounded(Model(), payload, lambda *args: True, lambda *args: False,
                                          comparison_sides=sides, verify_comparison_fact=verify)
     assert checked == [('How does Alpha improve efficiency?', 2), ('How does Alpha improve efficiency?', 3),
                        ('How does Beta improve efficiency?', 4)]
     assert 'Skipping duplicate blocks reduces Alpha’s disk use. [alpha.pdf, p. 2]' in result['answer']
     assert 'Alpha reuses a shared cache. [alpha.pdf, p. 3]' in result['answer']
-    assert 'requested details for “Beta”' in result['answer']
-    assert 'Beta caches every result' not in result['answer']
+    if beta_supported:
+        assert 'Alpha skips duplicates, while Beta caches results.' in result['answer']
+        assert 'Both skip duplicate blocks.' not in result['answer']
+    else:
+        assert 'requested details for “Beta”' in result['answer']
+        assert 'Beta caches every result' not in result['answer']
 
 
 @pytest.mark.parametrize('claim, passage, supported', [
