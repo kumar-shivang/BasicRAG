@@ -25,6 +25,7 @@ class Claim(BaseModel):
 class Draft(BaseModel):
     claims: Annotated[list[Claim], Field(max_length=8)]
     complete: bool
+    missing: Annotated[list[str], Field(max_length=3)]
 
 
 def source_text(item):
@@ -59,7 +60,7 @@ def index_excerpts(passages):
 def draft_answer(generator, payload, system, verify_claim):
     supplied, index = index_excerpts(payload['evidence'])
     if not index:
-        return [], False, ['grounding:no_citable_excerpts']
+        return [], False, [], ['grounding:no_citable_excerpts']
     payload = {**payload, 'evidence': supplied}
     prompt = (
         'Return JSON with claims and complete. Each claim is one short factual sentence, '
@@ -71,7 +72,9 @@ def draft_answer(generator, payload, system, verify_claim):
         'on multiple facts. Do not substitute a related date, entity, event, or document for '
         'the requested one. When the cited facts logically establish a comparison, distinguish '
         'your synthesis from what the documents explicitly state. Set complete to false if '
-        'any part cannot be established, and use an empty claims list if nothing is supported.'
+        'any part cannot be established, and use an empty claims list if nothing is supported. '
+        'For missing, copy up to three short phrases directly from the question that identify '
+        'the unsupported parts. Use an empty list when every requested part is supported.'
     )
     response = generator.invoke(
         [('system', system + '\n' + prompt), ('human', serialize(payload))],
@@ -82,11 +85,20 @@ def draft_answer(generator, payload, system, verify_claim):
         if not isinstance(draft, dict) or not isinstance(draft.get('claims'), list):
             raise ValueError('Invalid answer structure')
     except (TypeError, ValueError):
-        return [], False, ['grounding:invalid_draft']
+        return [], False, [], ['grounding:invalid_draft']
 
     accepted, trace = [], []
     claims = draft['claims'][:8]
-    complete = draft.get('complete') is True and len(claims) == len(draft['claims'])
+    missing = draft.get('missing')
+    gaps = []
+    if isinstance(missing, list):
+        question = ' '.join(payload['question'].split())
+        for phrase in missing[:3]:
+            if isinstance(phrase, str):
+                phrase = ' '.join(phrase.split())
+                if 4 <= len(phrase) <= 160 and phrase in question and phrase not in gaps:
+                    gaps.append(phrase)
+    complete = draft.get('complete') is True and len(claims) == len(draft['claims']) and not gaps
     for draft_claim in claims:
         try:
             claim = Claim.model_validate(draft_claim)
@@ -104,4 +116,4 @@ def draft_answer(generator, payload, system, verify_claim):
             trace.append('grounding:unsupported_claim')
             continue
         accepted.append({'text': claim.text, 'sources': sources})
-    return accepted, complete and len(accepted) == len(claims), [*trace, f'grounding:accepted:{len(accepted)}']
+    return accepted, complete and len(accepted) == len(claims), gaps, [*trace, f'grounding:accepted:{len(accepted)}']

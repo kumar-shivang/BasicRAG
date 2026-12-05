@@ -64,24 +64,29 @@ def todo(status='pending'):
     return ('write_todos', {'items': [{'task': 'Find the invoice', 'status': status}]})
 
 
-@pytest.mark.parametrize('claims, expected, checked', [
+@pytest.mark.parametrize('claims, missing, expected, checked', [
     ([
         {'text': 'The invoice is A.', 'sources': ['E1.1']},
         {'text': 'It was paid yesterday.', 'sources': ['E2.1']},
         {'text': 'The balance was $10.', 'sources': ['E2.2']},
         {'text': 'The due date was 2025.', 'sources': ['E1.1', 'E42.1']},
-    ], 'The invoice is A. [report, p. 1]\n\nThe retrieved sources do not establish the remaining details.',
+    ], [], 'The invoice is A. [report, p. 1]\n\nThe retrieved sources do not establish the remaining details.',
         ['The invoice is A.', 'It was paid yesterday.']),
     ([
+        {'text': 'The invoice is A.', 'sources': ['E1.1']},
+    ], ['when it was paid', 'the report was forged'],
+        'The invoice is A. [report, p. 1]\n\nThe retrieved sources do not establish “when it was paid”.',
+        ['The invoice is A.']),
+    ([
         {'text': 'It was paid yesterday.', 'sources': ['E2.1']},
-    ], 'The retrieved sources do not establish an answer to this question.', ['It was paid yesterday.']),
+    ], [], 'The retrieved sources do not establish an answer to this question.', ['It was paid yesterday.']),
 ])
-def test_answer_only_emits_located_and_verified_claims(claims, expected, checked):
+def test_answer_only_emits_located_and_verified_claims(claims, missing, expected, checked):
     class GroundedGenerator:
         def invoke(self, messages, *, format):
             assert 'claims' in format['properties']
             assert json.loads(messages[-1][1])['evidence'][0]['excerpts'] == {'E1.1': 'Invoice A'}
-            return AIMessage(content=json.dumps({'claims': claims, 'complete': True}))
+            return AIMessage(content=json.dumps({'claims': claims, 'complete': not missing, 'missing': missing}))
 
     class GroundedDecisions(Decisions):
         def verify_claim(self, question, claim, sources):
