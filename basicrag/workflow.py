@@ -10,7 +10,8 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
-from .grounding import NO_ANSWER, PARTIAL_ANSWER, draft_answer
+from .grounding import (NO_ANSWER, PARTIAL_ANSWER, draft_answer, exact_source_quote,
+                        normalized_text, requested_date_is_supported, source_text)
 from .providers import Decision, DecisionModel
 from .sandbox import INLINE_CHARS, ResultSandbox, serialize
 from .store import COMMON_QUERY_WORDS, Corpus, mentioned_documents
@@ -32,6 +33,7 @@ class State(TypedDict, total=False):
     citations: list[dict]
     verified_claims: list[dict]
     outline: list[dict]
+    recorded_facts: list[dict]
 
 
 class TodoSource(BaseModel):
@@ -265,17 +267,33 @@ def answer_outline(question, mode):
     return [{'id': 'answer', 'title': 'Answer', 'goal': 'Put the requested fact or result first.'}]
 
 
-def answer_payload(question, mode, evidence, todos, outline=None):
+def answer_payload(question, mode, evidence, todos, outline=None, recorded_facts=()):
+    evidence = list(evidence)
+    records = []
+    for fact in recorded_facts:
+        source = fact['source']
+        position = next((i for i, item in enumerate(evidence, 1) if item.get('doc') == source['doc']
+                         and item.get('page') == source.get('page') and item.get('pages') == source.get('pages')
+                         and source['quote'] in normalized_text(source_text(item))), None)
+        if position is None:
+            pinned = {key: source[key] for key in ('doc', 'page', 'pages') if key in source}
+            evidence.append({**pinned, 'text': source['passage']})
+            position = len(evidence)
+        records.append({
+            'text': fact['text'], 'section': fact.get('section'),
+            'sources': [{**source, 'marker': f'E{position}', 'doc': Path(source['doc']).name}],
+        })
     passages = [
         {**item, 'doc': Path(item['doc']).name, 'source_marker': f'E{number}'} if item.get('doc') else item
         for number, item in enumerate(evidence, 1)
     ]
     return {'mode': mode, 'question': question, 'evidence': passages, 'todos': todos,
-            'outline': answer_outline(question, mode) if outline is None else outline}
+            'outline': answer_outline(question, mode) if outline is None else outline,
+            'recorded_facts': records}
 
 
-def generate_grounded(generator, payload, verify_claim):
-    claims, complete, gaps, trace = draft_answer(generator, payload, ANSWER_SYSTEM, verify_claim)
+def generate_grounded(generator, payload, verify_claim, verify_excerpt=None):
+    claims, complete, gaps, trace = draft_answer(generator, payload, ANSWER_SYSTEM, verify_claim, verify_excerpt)
     if not claims:
         answer = ('I could not verify an answer against the retrieved sources.'
                   if 'grounding:invalid_draft' in trace else NO_ANSWER)
@@ -300,7 +318,8 @@ def generate_grounded(generator, payload, verify_claim):
         answer += f'\n\nThe retrieved sources do not establish {labels}.'
     elif not complete:
         answer += '\n\n' + PARTIAL_ANSWER
-    return {'answer': answer, 'citations': citations, 'verified_claims': claims, 'trace': trace}
+    return {'answer': answer, 'citations': citations, 'verified_claims': claims,
+            'trace': [*trace, f'grounding:included:{len(claims)}']}
 
 
 def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=6,
@@ -317,13 +336,72 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
 
     def compile_graph(sandbox):
         tools = build_tools(corpus, tables)
+        verify_claim = getattr(decisions, 'verify_claim', None)
+        verify_excerpt = getattr(decisions, 'verify_excerpt', None)
 
         @tool
         def read_result(file_id: str, start_line: int = 1, line_count: int = 3) -> dict:
             """Read a bounded page from a result file by ID. Give a one-based start_line and optional line count. Continue at next_line."""
             return sandbox.read(file_id, start_line, line_count)
 
+        @tool
+        def record_evidence(
+            doc: str, page: int | None,
+            fact: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=420)],
+            quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=350)],
+            todo_id: str | None = None, section: str | None = None,
+        ) -> dict:
+            """Record one fact with its exact source excerpt when found. Use the doc and page from retrieval.
+
+            Include the todo ID and answer section if known. Continue searching for unresolved facts.
+            """
+            return {'doc': doc, 'page': page, 'text': fact, 'quote': quote, 'todo_id': todo_id, 'section': section}
+
+        def record_fact(args, s, evidence, records, todos, trace):
+            if len(records) >= 8:
+                return {'error': 'Evidence record limit reached.'}
+            proposed = record_evidence.invoke(args)
+            if any(record['text'] == proposed['text'] for record in records):
+                return {'error': 'This fact is already recorded.'}
+            requested_doc = proposed['doc']
+            documents = {item['doc'] for item in evidence if item.get('doc')}
+            if requested_doc not in documents:
+                matches = [doc for doc in documents if Path(doc).name == requested_doc]
+                if len(matches) == 1:
+                    requested_doc = matches[0]
+            candidates = [item for item in evidence if item.get('doc') == requested_doc
+                          and proposed['page'] in (item.get('pages') or [item.get('page')])]
+            source = next((match for item in candidates if (match := exact_source_quote(
+                proposed['quote'], item, source_text(item)))), None)
+            if source is None:
+                return {'error': 'Copy an exact quote from a retrieved passage on this page.'}
+            trace.append('grounding:record_found')
+            question, text = s['question'], proposed['text']
+            if (re.search(r'[\r\n\[\]<>]', text)
+                    or not requested_date_is_supported(question, text, [source])
+                    or not verify_claim(question, text, [source])):
+                if (not verify_excerpt or not requested_date_is_supported(question, source['quote'], [source])
+                        or not verify_excerpt(question, source)):
+                    trace.append('grounding:record_rejected')
+                    return {'error': 'The quote could not verify the fact. Narrow the fact or inspect more evidence.'}
+                text = f'“{source["quote"]}”'
+            section = proposed['section']
+            if section not in {slot['id'] for slot in s['outline']}:
+                section = s['outline'][0]['id']
+            if not any(record['text'] == text for record in records):
+                records.append({'text': text, 'source': source, 'section': section})
+                trace.append('grounding:record_verified')
+            for todo in todos:
+                if todo['id'] == proposed['todo_id']:
+                    ref = {'doc': source['doc'], 'page': proposed['page']}
+                    if ref not in todo.get('sources', []):
+                        todo['sources'] = [*todo.get('sources', []), ref]
+                    break
+            return {'fact': text, 'doc': source['doc'], 'page': proposed['page'], 'section': section}
+
         tools.update(write_todos=write_todos, read_result=read_result)
+        if verify_claim:
+            tools['record_evidence'] = record_evidence
         planner = agent_model or generator
         agent = planner.bind_tools(list(tools.values()))
 
@@ -365,6 +443,8 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                 'Use tool calls and group independent searches in the same turn. To complete an item, '
                 'link the sources with their doc and page from the tool results. Mark a task '
                 'blocked with the specific missing evidence if you cannot resolve it. '
+                + ('When a result gives a requested fact, call record_evidence with the exact quote '
+                   'before opening another page. Search next for the part you have not established. ' if verify_claim else '') +
                 'For a file_id, the inline excerpts point to start_line in the saved result. '
                 'Call read_result around a relevant start_line when you need its context '
                 'or when the inline excerpts leave a task unresolved. '
@@ -387,6 +467,7 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                                            f'\nCurrent todos: {serialize([initial])}'),
                              HumanMessage(content=question)],
                 'rounds': 0, 'calls': 0, 'evidence': [], 'todos': [initial], 'stopped': False, 'seeded_queries': [],
+                'recorded_facts': [],
                 'trace': [f'route:{decision.mode}'],
             }
 
@@ -402,7 +483,8 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
 
         def run_tools(s):
             messages, evidence, trace = list(s['messages']), s['evidence'], list(s['trace'])
-            calls, todos = s['calls'], s['todos']
+            calls, todos = s['calls'], [dict(item) for item in s['todos']]
+            records = list(s['recorded_facts'])
             for call in messages[-1].tool_calls:
                 name = call['name']
                 if calls >= max_calls and name != 'write_todos':
@@ -413,7 +495,10 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                     try:
                         if name not in tools:
                             raise ValueError('Unknown tool')
-                        result = tools[name].invoke(call['args'])
+                        if name == 'record_evidence':
+                            result = record_fact(call['args'], s, evidence, records, todos, trace)
+                        else:
+                            result = tools[name].invoke(call['args'])
                     except Exception as exc:
                         result = {'error': str(exc)[:500]}
                     trace.append(name)
@@ -439,11 +524,11 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                         else:
                             trace.append(f'spill:{result["file_id"]}')
                         evidence = collect_evidence(evidence, preview, name, max_evidence_chars)
-                    elif name not in ('write_todos', 'read_result'):
+                    elif name not in ('write_todos', 'read_result', 'record_evidence'):
                         evidence = collect_evidence(evidence, result, name, max_evidence_chars)
                 messages.append(ToolMessage(content=serialize(result), tool_call_id=call['id'], name=name))
             return {'messages': messages, 'evidence': evidence, 'calls': calls, 'trace': trace,
-                    'todos': merge_todos(todos, todos, evidence)}
+                    'todos': merge_todos(todos, todos, evidence), 'recorded_facts': records}
 
         def seed_jobs(s):
             question = s['question']
@@ -524,12 +609,11 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
             if s.get('answer'):
                 return {}
             mode = s['decision'].mode
-            verify_claim = getattr(decisions, 'verify_claim', None) if mode != 'direct' else None
-            if mode != 'direct' and not s['evidence']:
+            if mode != 'direct' and not (s['evidence'] or s['recorded_facts']):
                 return {'answer': NO_ANSWER, 'citations': []}
-            payload = answer_payload(s['question'], mode, s['evidence'], s['todos'], s['outline'])
-            if verify_claim is not None:
-                result = generate_grounded(generator, payload, verify_claim)
+            payload = answer_payload(s['question'], mode, s['evidence'], s['todos'], s['outline'], s['recorded_facts'])
+            if mode != 'direct' and verify_claim is not None:
+                result = generate_grounded(generator, payload, verify_claim, verify_excerpt)
                 result['trace'] = [*s['trace'], *result['trace']]
                 return result
             system = ANSWER_SYSTEM + ' Cite each material claim with its evidence marker in brackets, such as [E1].'

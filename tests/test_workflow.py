@@ -149,6 +149,84 @@ def test_repair_keeps_verified_claims_and_checks_every_replacement():
     assert '$20' not in result['answer']
 
 
+def test_recorded_fact_survives_an_empty_draft():
+    class EmptyGenerator:
+        def invoke(self, messages, *, format):
+            facts = json.loads(messages[-1][1])['verified_facts']
+            assert facts == ['The invoice is A.']
+            return AIMessage(content='{"claims":[],"complete":true,"missing":[]}')
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            return claim == 'The invoice is A.' and sources[0]['quote'] == 'Invoice A'
+
+    planner = Planner(
+        [('search_bm25', {'query': 'invoice'})],
+        [('record_evidence', {'doc': 'report', 'page': 1, 'quote': 'Invoice A',
+                              'fact': 'The invoice is A.', 'todo_id': 'initial'})],
+        [('write_todos', {'items': [{'id': 'initial', 'task': 'Find invoice', 'status': 'completed'}]})],
+    )
+    result = build_graph(Corpus(), GroundedDecisions(), EmptyGenerator(), agent_model=planner).invoke(
+        {'question': 'Find invoice'},
+    )
+    assert result['answer'] == 'The invoice is A. [report, p. 1]'
+    assert result['todos'][0]['status'] == 'completed'
+    assert result['verified_claims'][0]['sources'][0]['quote'] == 'Invoice A'
+    assert 'grounding:record_verified' in result['trace']
+    assert 'grounding:included:1' in result['trace']
+
+
+def test_rejected_paraphrase_can_keep_a_verified_exact_quote():
+    class GroundedGenerator:
+        def invoke(self, messages, *, format):
+            return AIMessage(content=json.dumps({'claims': [
+                {'text': 'The invoice is B.', 'sources': ['E1.1'], 'quote': 'Invoice A'},
+                {'text': 'Unrelated payment terms.', 'sources': ['E2.1'], 'quote': 'invented quote'},
+            ], 'complete': False, 'missing': []}))
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            return False
+
+        def verify_excerpt(self, question, source):
+            return source['quote'] == 'Invoice A'
+
+    planner = Planner([todo()], [todo('completed')])
+    result = build_graph(Corpus(), GroundedDecisions(), GroundedGenerator(), agent_model=planner).invoke(
+        {'question': 'Which invoice is listed?'},
+    )
+    assert result['verified_claims'][0]['text'] == '“Invoice A”'
+    assert result['citations'] == [{'doc': 'report', 'page': 1}]
+    assert 'Invoice B' not in result['answer']
+    assert 'invented quote' not in result['answer']
+
+
+def test_a_quotation_cannot_bypass_the_writing_date_guard():
+    class DateCorpus(Corpus):
+        def search(self, query):
+            return [{'id': 'a', 'doc': 'report', 'page': 1, 'text': 'WAR AND PEACE 1864–1869. Parts IX to XI.'}]
+
+    class GroundedGenerator:
+        def invoke(self, messages, *, format):
+            return AIMessage(content=json.dumps({'claims': [
+                {'text': 'It was written in 1864–1869.', 'sources': ['E1.1'], 'quote': 'WAR AND PEACE 1864–1869'},
+            ], 'complete': True, 'missing': []}))
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            pytest.fail('A bare date range must fail before the model can approve it.')
+
+        def verify_excerpt(self, question, source):
+            pytest.fail('A bare date range cannot qualify as an exact answer.')
+
+    planner = Planner([todo()], [todo('completed')])
+    result = build_graph(DateCorpus(), GroundedDecisions(), GroundedGenerator(), agent_model=planner).invoke(
+        {'question': 'In which years was War and Peace written?'},
+    )
+    assert result['citations'] == []
+    assert result['verified_claims'] == []
+
+
 @pytest.mark.parametrize('claim, passage, supported', [
     ('The book was written from 1864 to 1869.', 'WAR AND PEACE 1864-1869. Parts IX, X and XI.', False),
     ('The book was published from 1864 to 1869.', 'The book was written from 1864 to 1869.', False),

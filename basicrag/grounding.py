@@ -28,6 +28,7 @@ class Claim(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=420)]
     sources: Annotated[list[ExcerptID], Field(min_length=1, max_length=4)]
     section: Annotated[str, StringConstraints(pattern=r'^[\w-]{1,64}$')] | None = None
+    quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=350)] | None = None
 
 
 class Draft(BaseModel):
@@ -43,6 +44,25 @@ def source_text(item):
     return item.get('text', '')
 
 
+def normalized_text(text):
+    return ' '.join(normalize('NFC', text).split())
+
+
+def exact_source_quote(quote, item, text):
+    """Keep the spelling and qualifications from the source, with whitespace normalized."""
+    quote, passage = normalized_text(quote), normalized_text(text)
+    if not quote or re.search(r'[\[\]<>]', quote):
+        return None
+    prefix = r'(?<!\w)' if quote[0].isalnum() else ''
+    suffix = r'(?!\w)' if quote[-1].isalnum() else ''
+    match = re.search(prefix + re.escape(quote) + suffix, passage)
+    if match is None:
+        return None
+    start = match.start()
+    metadata = {key: item[key] for key in ('doc', 'page', 'pages', 'tool', 'marker', 'excerpt_id') if key in item}
+    return {**metadata, 'quote': quote, 'passage': passage[max(0, start - 275):start + len(quote) + 275]}
+
+
 def index_excerpts(passages):
     supplied, index = [], {}
     for item in passages:
@@ -50,7 +70,7 @@ def index_excerpts(passages):
             continue
         marker = item['source_marker']
         metadata = {key: item[key] for key in ('doc', 'page', 'pages', 'tool') if key in item}
-        passage = ' '.join(normalize('NFC', source_text(item)).split())
+        passage = normalized_text(source_text(item))
         excerpts = {}
         for number, match in enumerate(re.finditer(r'\S+(?:\s+\S+){0,34}', passage), 1):
             excerpt_id = f'{marker}.{number}'
@@ -83,11 +103,13 @@ def requested_date_is_supported(question, claim, sources):
     return years <= supported_years
 
 
-def draft_answer(generator, payload, system, verify_claim):
+def draft_answer(generator, payload, system, verify_claim, verify_excerpt=None):
     supplied, index = index_excerpts(payload['evidence'])
     if not index:
         return [], False, [], ['grounding:no_citable_excerpts']
-    payload = {**payload, 'evidence': supplied}
+    recorded = payload.get('recorded_facts', [])
+    payload = {**payload, 'evidence': supplied, 'verified_facts': [claim['text'] for claim in recorded]}
+    payload.pop('recorded_facts', None)
     prompt = (
         'Return JSON with claims and complete. Each claim is one short factual sentence, '
         'without citations or markup in its text, followed by sources, a list of excerpt IDs '
@@ -97,6 +119,9 @@ def draft_answer(generator, payload, system, verify_claim):
         'Write one claim per requested fact. For a simple who, what, or when question, one '
         'claim may be enough. Do not include additional context or background unless the '
         'question asks for it. Copy names, dates, and quantities as written in the evidence. '
+        'Copy a short, exact source quote into the quote field when it directly gives the answer; '
+        'for example, a title-page byline can directly answer who wrote the book. Do not repeat '
+        'the supplied verified facts; they are already included. '
         'Use multiple sources when a claim depends '
         'on multiple facts. Do not substitute a related date, entity, event, or document for '
         'the requested one. When the cited facts logically establish a comparison, distinguish '
@@ -105,7 +130,8 @@ def draft_answer(generator, payload, system, verify_claim):
         'For missing, copy up to three short phrases directly from the question that identify '
         'the unsupported parts. Use an empty list when every requested part is supported.'
     )
-    accepted, trace, attempted = {}, [], set()
+    accepted = {claim['text'].casefold().rstrip('.'): claim for claim in recorded}
+    trace, attempted = [], set()
     rejected, gaps, complete = [], [], False
     question = ' '.join(payload['question'].split())
     for attempt in range(2):
@@ -156,16 +182,21 @@ def draft_answer(generator, payload, system, verify_claim):
             if key in accepted:
                 continue
             citation_ids = tuple(sorted(set(claim.sources)))
-            if (key, citation_ids) in attempted:
+            signature = (key, citation_ids, claim.quote)
+            if signature in attempted:
                 failure = True
                 continue
-            attempted.add((key, citation_ids))
+            attempted.add(signature)
             if re.search(r'[\r\n\[\]<>]', claim.text):
                 reason = 'invalid_claim'
             elif any(excerpt_id not in index for excerpt_id in citation_ids):
                 reason = 'unknown_excerpt'
             else:
                 sources = [index[excerpt_id] for excerpt_id in citation_ids]
+                exact = next((candidate for source in sources if claim.quote and
+                              (candidate := exact_source_quote(claim.quote, source, source['passage']))), None)
+                if exact:
+                    trace.append('grounding:quote_found')
                 if not requested_date_is_supported(payload['question'], claim.text, sources):
                     reason = 'unlinked_document_date'
                 elif not verify_claim(payload['question'], claim.text, sources):
@@ -174,6 +205,14 @@ def draft_answer(generator, payload, system, verify_claim):
                     accepted[key] = {'text': claim.text, 'sources': sources}
                     if any(section['id'] == claim.section for section in payload.get('outline', [])):
                         accepted[key]['section'] = claim.section
+                    continue
+                if (exact and verify_excerpt
+                        and requested_date_is_supported(payload['question'], exact['quote'], [exact])
+                        and verify_excerpt(payload['question'], exact)):
+                    quotation = f'“{exact["quote"]}”'
+                    if quotation.casefold() not in accepted:
+                        accepted[quotation.casefold()] = {'text': quotation, 'sources': [exact], 'section': claim.section}
+                        trace.append('grounding:quote_verified')
                     continue
             trace.append(f'grounding:{reason}')
             rejected.append({'text': claim.text, 'sources': claim.sources, 'reason': reason})
