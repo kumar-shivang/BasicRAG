@@ -29,6 +29,7 @@ class State(TypedDict, total=False):
     stopped: bool
     seeded: bool
     citations: list[dict]
+    verified_claims: list[dict]
 
 
 class Todo(BaseModel):
@@ -372,13 +373,17 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
             if verify_claim is not None:
                 claims, complete, trace = draft_answer(generator, payload, system, verify_claim)
                 if claims:
-                    draft = '\n\n'.join(f'{claim} [{markers}]' for claim, markers in claims)
+                    paragraphs = []
+                    for claim in claims:
+                        markers = ', '.join(dict.fromkeys(source['marker'] for source in claim['sources']))
+                        paragraphs.append(f'{claim["text"]} [{markers}]')
+                    draft = '\n\n'.join(paragraphs)
                     answer, citations = render_citations(draft, passages)
                     if not complete:
                         answer += '\n\n' + PARTIAL_ANSWER
                 else:
                     answer, citations = NO_ANSWER, []
-                return {'answer': answer, 'citations': citations, 'trace': [*s['trace'], *trace]}
+                return {'answer': answer, 'citations': citations, 'verified_claims': claims, 'trace': [*s['trace'], *trace]}
             system += ' Cite each material claim with its evidence marker in brackets, such as [E1].'
             response = generator.invoke([('system', system), ('human', serialize(payload))])
             if isinstance(response.content, str):

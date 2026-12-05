@@ -1,4 +1,4 @@
-"""Draft short cited claims and retain only claims supported by the cited passages."""
+"""Resolve answer claims to source excerpts and verify the cited evidence."""
 
 import json
 import re
@@ -14,23 +14,17 @@ NO_ANSWER = 'The retrieved sources do not establish an answer to this question.'
 PARTIAL_ANSWER = 'The retrieved sources do not establish the remaining details.'
 
 
-class SourceQuote(BaseModel):
-    marker: Annotated[str, StringConstraints(pattern=r'^E[1-9][0-9]*$')]
-    quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
+ExcerptID = Annotated[str, StringConstraints(pattern=r'^E[1-9][0-9]*\.[1-9][0-9]*$')]
 
 
 class Claim(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=420)]
-    sources: Annotated[list[SourceQuote], Field(min_length=1, max_length=3)]
+    sources: Annotated[list[ExcerptID], Field(min_length=1, max_length=4)]
 
 
 class Draft(BaseModel):
     claims: Annotated[list[Claim], Field(max_length=8)]
     complete: bool
-
-
-def normalized_quote(text):
-    return ' '.join(normalize('NFC', text).split())
 
 
 def source_text(item):
@@ -40,18 +34,39 @@ def source_text(item):
     return item.get('text', '')
 
 
+def index_excerpts(passages):
+    supplied, index = [], {}
+    for item in passages:
+        if 'source_marker' not in item:
+            continue
+        marker = item['source_marker']
+        metadata = {key: item[key] for key in ('doc', 'page', 'pages', 'tool') if key in item}
+        passage = ' '.join(normalize('NFC', source_text(item)).split())
+        excerpts = {}
+        for number, match in enumerate(re.finditer(r'\S+(?:\s+\S+){0,34}', passage), 1):
+            excerpt_id = f'{marker}.{number}'
+            quote = match.group()
+            excerpts[excerpt_id] = quote
+            index[excerpt_id] = {
+                **metadata, 'marker': marker, 'excerpt_id': excerpt_id, 'quote': quote,
+                'passage': passage[max(0, match.start() - 275):match.end() + 275],
+            }
+        if excerpts:
+            supplied.append({**metadata, 'excerpts': excerpts})
+    return supplied, index
+
+
 def draft_answer(generator, payload, system, verify_claim):
-    passages = payload['evidence']
-    by_marker = {item['source_marker']: item for item in passages if 'source_marker' in item}
-    payload = {**payload, 'evidence': [
-        {**item, 'text': source_text(item)} if item.get('tool') == 'query_table' else item
-        for item in passages
-    ]}
+    supplied, index = index_excerpts(payload['evidence'])
+    if not index:
+        return [], False, ['grounding:no_citable_excerpts']
+    payload = {**payload, 'evidence': supplied}
     prompt = (
         'Return JSON with claims and complete. Each claim is one short factual sentence, '
-        'without citations or markup in its text, followed by sources with marker and quote. '
-        'Copy a short, exact, contiguous quote per source from its text field. A quote must '
-        'contain the fact or relationship you are claiming. Keep the answer concise. Use up to '
+        'without citations or markup in its text, followed by sources, a list of excerpt IDs '
+        'such as E2.1. Select only excerpts that establish the fact or relationship you are '
+        'claiming. Include adjacent excerpts if a relevant sentence crosses their boundary. '
+        'Keep the answer concise and focused on what the question asks. Use up to '
         'eight claims and omit unsupported claims. Use multiple sources when a claim depends '
         'on multiple facts. Do not substitute a related date, entity, event, or document for '
         'the requested one. When the cited facts logically establish a comparison, distinguish '
@@ -81,27 +96,12 @@ def draft_answer(generator, payload, system, verify_claim):
         if re.search(r'[\r\n\[\]<>]', claim.text):
             trace.append('grounding:invalid_claim')
             continue
-        sources = []
-        for citation in claim.sources:
-            item = by_marker.get(citation.marker)
-            if item is None:
-                break
-            passage = normalized_quote(source_text(item))
-            quoted = normalized_quote(citation.quote)
-            offset = passage.find(quoted) if quoted else -1
-            if offset < 0:
-                break
-            # Include surrounding qualifiers and keep long pages within the verifier's budget.
-            context = passage[max(0, offset - 500):offset + len(quoted) + 500]
-            sources.append({
-                'doc': item['doc'], 'page': item.get('page'), 'pages': item.get('pages'),
-                'tool': item.get('tool'), 'quote': quoted, 'passage': context,
-            })
-        if len(sources) != len(claim.sources):
-            trace.append('grounding:quote_not_found')
+        if any(excerpt_id not in index for excerpt_id in claim.sources):
+            trace.append('grounding:unknown_excerpt')
             continue
+        sources = [index[excerpt_id] for excerpt_id in dict.fromkeys(claim.sources)]
         if not verify_claim(payload['question'], claim.text, sources):
             trace.append('grounding:unsupported_claim')
             continue
-        accepted.append((claim.text, ', '.join(dict.fromkeys(source.marker for source in claim.sources))))
+        accepted.append({'text': claim.text, 'sources': sources})
     return accepted, complete and len(accepted) == len(claims), [*trace, f'grounding:accepted:{len(accepted)}']

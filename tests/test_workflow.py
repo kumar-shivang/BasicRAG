@@ -66,22 +66,21 @@ def todo(status='pending'):
 
 @pytest.mark.parametrize('claims, expected, checked', [
     ([
-        {'text': 'The invoice is A.', 'sources': [{'marker': 'E1', 'quote': 'Invoice A'}]},
-        {'text': 'It was paid yesterday.', 'sources': [{'marker': 'E2', 'quote': 'Payment details'}]},
-        {'text': 'The balance was $10.', 'sources': [{'marker': 'E2', 'quote': 'Balance $10'}]},
-        {'text': 'The due date was 2025.', 'sources': [
-            {'marker': 'E1', 'quote': 'Invoice A'}, {'marker': 'E42', 'quote': 'Due in 2025'},
-        ]},
+        {'text': 'The invoice is A.', 'sources': ['E1.1']},
+        {'text': 'It was paid yesterday.', 'sources': ['E2.1']},
+        {'text': 'The balance was $10.', 'sources': ['E2.2']},
+        {'text': 'The due date was 2025.', 'sources': ['E1.1', 'E42.1']},
     ], 'The invoice is A. [report, p. 1]\n\nThe retrieved sources do not establish the remaining details.',
         ['The invoice is A.', 'It was paid yesterday.']),
     ([
-        {'text': 'It was paid yesterday.', 'sources': [{'marker': 'E2', 'quote': 'Payment details'}]},
+        {'text': 'It was paid yesterday.', 'sources': ['E2.1']},
     ], 'The retrieved sources do not establish an answer to this question.', ['It was paid yesterday.']),
 ])
 def test_answer_only_emits_located_and_verified_claims(claims, expected, checked):
     class GroundedGenerator:
         def invoke(self, messages, *, format):
             assert 'claims' in format['properties']
+            assert json.loads(messages[-1][1])['evidence'][0]['excerpts'] == {'E1.1': 'Invoice A'}
             return AIMessage(content=json.dumps({'claims': claims, 'complete': True}))
 
     class GroundedDecisions(Decisions):
@@ -101,6 +100,8 @@ def test_answer_only_emits_located_and_verified_claims(claims, expected, checked
     assert calls == checked
     assert result['answer'] == expected
     assert result['citations'] == ([{'doc': 'report', 'page': 1}] if 'p. 1' in expected else [])
+    if 'p. 1' in expected:
+        assert result['verified_claims'][0]['sources'][0]['quote'] == 'Invoice A'
 
 
 def test_todos_are_required_before_retrieval_and_replace_the_gate():
