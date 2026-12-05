@@ -1,13 +1,22 @@
 import hashlib
 import json
-import math
 import re
 import sqlite3
 from pathlib import Path
+
+import numpy as np
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from .providers import OCR
 from langchain_core.embeddings import Embeddings
 from .retrieval import fuse
+
+
+COMMON_QUERY_WORDS = frozenset(
+    "a an and are as at be been between by can compare describe discuss do does explain "
+    "for from how in into is it its of on or should that the their these this those to "
+    "was were what when where which who why with would".split()
+)
+
 
 class Corpus:
     def __init__(self, db: Path, embedder: Embeddings, embedding_id: str, reranker=None):
@@ -15,6 +24,7 @@ class Corpus:
         self.db.row_factory = sqlite3.Row
         self.embedder = embedder
         self.reranker = reranker
+        self._dense_index = None
         self.db.executescript('''
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE IF NOT EXISTS pages(doc TEXT, page INTEGER, text TEXT, PRIMARY KEY(doc,page));
@@ -42,33 +52,80 @@ class Corpus:
                 ident = hashlib.sha256(json.dumps([doc,page,start,text]).encode()).hexdigest()
                 self.db.execute('INSERT INTO chunks VALUES (?,?,?,?,?,?)',(ident,doc,page,start,text,json.dumps(vector)))
                 self.db.execute('INSERT INTO lexical VALUES (?,?)',(ident,text))
+        self._dense_index = None
         return doc
 
     def catalog(self):
         return [r[0] for r in self.db.execute('SELECT DISTINCT doc FROM pages ORDER BY doc')]
 
+    def resolve_document(self, name: str):
+        documents = self.catalog()
+        if name in documents:
+            return name
+        leaf = name.strip().replace('\\', '/').rsplit('/', 1)[-1].casefold()
+        for naming in (lambda doc: Path(doc).name, lambda doc: Path(doc).stem):
+            matches = [doc for doc in documents if naming(doc).casefold() == leaf]
+            if len(matches) == 1:
+                return matches[0]
+            if matches:
+                raise ValueError(f'Ambiguous document name: {name}. Use an indexed document ID.')
+        raise ValueError(f'Unknown document: {name}. Use list_documents to find indexed names.')
+
     def read(self, doc: str, page: int):
-        return [dict(r) for r in self.db.execute('SELECT * FROM pages WHERE doc=? AND page=?',(doc,page))]
+        doc = self.resolve_document(doc)
+        return [dict(r) for r in self.db.execute('SELECT * FROM pages WHERE doc=? AND page=?', (doc, page))]
 
     def scan(self, docs=None):
         for r in self.db.execute('SELECT * FROM pages ORDER BY doc,page'):
             if not docs or r['doc'] in docs: yield dict(r)
 
-    def search(self, query: str, k=8):
-        tokens = re.findall(r'\w+',query)
-        if not tokens: return []
-        expression = ' OR '.join('"'+t+'"' for t in tokens)
-        return [dict(r) for r in self.db.execute('SELECT c.id,c.doc,c.page,c.start,c.text FROM lexical JOIN chunks c ON c.id=lexical.id WHERE lexical MATCH ? ORDER BY bm25(lexical) LIMIT ?', (expression,k))]
+    def search(self, query: str, k=8, *, document_id=None):
+        tokens = list(dict.fromkeys(re.findall(r'\w+', query.casefold())))
+        if not tokens:
+            return []
+        focused = [token for token in tokens if token not in COMMON_QUERY_WORDS]
+        expression = ' OR '.join(f'"{token}"' for token in focused or tokens)
+        scope, params = '', [expression]
+        if document_id is not None:
+            scope = 'AND c.doc = ?'
+            params.append(self.resolve_document(document_id))
+        rows = self.db.execute(
+            f'SELECT c.id,c.doc,c.page,c.start,c.text FROM lexical JOIN chunks c ON c.id=lexical.id '
+            f'WHERE lexical MATCH ? {scope} ORDER BY bm25(lexical) LIMIT ?', (*params, k),
+        )
+        return [dict(row) for row in rows]
 
-    def semantic(self, query: str, k=8):
-        q = self.embedder.embed_query(query)
-        def score(row):
-            v=json.loads(row['vector'])
-            if len(v)!=len(q): raise ValueError('Vector dimension mismatch')
-            return sum(a*b for a,b in zip(q,v))/(math.sqrt(sum(a*a for a in q)*sum(b*b for b in v)) or 1)
-        rows=sorted(self.db.execute('SELECT * FROM chunks'),key=score,reverse=True)[:k]
-        return [{key:r[key] for key in ('id','doc','page','start','text')} for r in rows]
+    def _dense_chunks(self):
+        version = self.db.execute('PRAGMA data_version').fetchone()[0]
+        if self._dense_index is None or self._dense_index[0] != version:
+            rows, vectors = [], []
+            for row in self.db.execute('SELECT id,doc,page,start,text,vector FROM chunks ORDER BY rowid'):
+                rows.append({key: row[key] for key in ('id', 'doc', 'page', 'start', 'text')})
+                vectors.append(json.loads(row['vector']))
+            matrix = np.asarray(vectors, dtype=np.float32)
+            if rows:
+                norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+                matrix /= np.where(norms > 0, norms, 1)
+            self._dense_index = version, rows, matrix
+        return self._dense_index[1:]
 
-    def hybrid(self, query: str, k=8):
-        n=max(30,k*3)
-        return fuse(query,[self.search(query,n),self.semantic(query,n)],k,self.reranker)
+    def semantic(self, query: str, k=8, *, document_id=None):
+        rows, matrix = self._dense_chunks()
+        if not rows or k <= 0:
+            return []
+        positions = np.arange(len(rows))
+        if document_id is not None:
+            doc = self.resolve_document(document_id)
+            positions = positions[[row['doc'] == doc for row in rows]]
+        q = np.asarray(self.embedder.embed_query(query), dtype=np.float32)
+        if q.shape != (matrix.shape[1],):
+            raise ValueError('Vector dimension mismatch')
+        scores = matrix @ (q / (np.linalg.norm(q) or 1))
+        order = np.argsort(-scores[positions], kind='stable')[:k]
+        return [dict(rows[position]) for position in positions[order]]
+
+    def hybrid(self, query: str, k=8, *, document_id=None):
+        n = max(30, k*3)
+        rankings = [self.search(query, n, document_id=document_id),
+                    self.semantic(query, n, document_id=document_id)]
+        return fuse(query, rankings, k, self.reranker)

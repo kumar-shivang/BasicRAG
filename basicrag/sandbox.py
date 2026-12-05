@@ -69,8 +69,9 @@ class ResultSandbox:
         if file_id not in self.files:
             raise ValueError('Unknown result file ID')
         tool, total = self.files[file_id]
-        if not 1 <= start_line <= total or not 1 <= line_count <= 8:
-            raise ValueError('Start line must be in the file and line count must be between 1 and 8')
+        if not 1 <= start_line <= total:
+            raise ValueError(f'Start line must be between 1 and {total}')
+        line_count = min(8, max(1, line_count))
         result = {
             'file_id': file_id, 'source_tool': tool, 'line_count': total,
             'start_line': start_line, 'next_line': start_line, 'items': [],

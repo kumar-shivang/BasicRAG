@@ -18,3 +18,23 @@ def test_index_replaces_and_searches(tmp_path):
     p.write_text('banana'); c.index(p,LocalOCR())
     assert not c.search('ABC123')
     assert c.read(doc,1)[0]['text']=='banana'
+
+
+def test_scoped_retrieval_and_filename_resolution(tmp_path):
+    c = Corpus(tmp_path/'db.sqlite', Fake(), 'fake')
+    for doc, text in (
+        ('/old/Books/Backup Exec.pdf', 'apple invoice ABC123'),
+        ('/old/Books/Other.pdf', 'apple invoice DEF456'),
+    ):
+        path = tmp_path / 'source.txt'
+        path.write_text(text)
+        c.index(path, LocalOCR(), doc=doc)
+    assert c.read('/mistyped/backup exec.PDF', 1)[0]['text'].endswith('ABC123')
+    assert c.resolve_document('Backup Exec') == '/old/Books/Backup Exec.pdf'
+    for retrieve in (c.search, c.semantic, c.hybrid):
+        assert [row['doc'] for row in retrieve('apple invoice', document_id='Other.pdf')] == ['/old/Books/Other.pdf']
+    # A write from another connection must invalidate the dense index cache.
+    other = Corpus(tmp_path/'db.sqlite', Fake(), 'fake')
+    path.write_text('grape invoice XYZ789')
+    other.index(path, LocalOCR(), doc='/old/Books/Other.pdf')
+    assert c.semantic('grape', document_id='Other.pdf')[0]['text'].endswith('XYZ789')

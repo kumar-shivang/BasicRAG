@@ -87,7 +87,7 @@ flowchart TD
   T -->|Todo list resolved or budget exhausted| G
 ```
 
-Routing suggests a retrieval strategy. For retrieval questions, the planner starts by calling `write_todos` and can switch tools as it resolves tasks. It marks each item completed or blocked and passes the collected evidence and remaining gaps to the answer generator. Numerical table claims still require executed table results.
+Routing suggests a retrieval strategy. The planner creates todos with focused queries. BasicRAG runs a first search for the question and its subtopics, then the planner can use tools to fill the remaining gaps. Searches and page reads accept unambiguous document filenames. The answer generator cites the collected evidence and identifies gaps. Numerical table claims use executed table results.
 
 Tool outputs over 4,000 characters are written to a temporary directory for the current query. The planner receives a file ID and can read selected lines with `read_result`. Explicit reads take priority when fitting evidence into the answer context. The directory is removed when the query ends. The CLI allows one initial planning round, four further planning rounds, 12 retrieval or file-read calls, 16,000 evidence characters, and 16,000 scan characters. Ollama uses a 16,384-token context and a 1,024-token generation cap.
 

@@ -23,8 +23,8 @@ class Corpus:
     def semantic(self, query):
         return [{'id': 'b', 'doc': 'report', 'page': 2, 'text': 'Payment details'}]
 
-    def hybrid(self, query):
-        return self.search(query) + self.semantic(query)
+    def hybrid(self, query, k=8):
+        return (self.search(query) + self.semantic(query))[:k]
 
 
 class Decisions:
@@ -77,7 +77,8 @@ def test_todos_are_required_before_retrieval_and_replace_the_gate():
 
     assert planner.bound[0] == {'write_todos'}
     assert 'create a todo' in planner.observed[1][-1].content.lower()
-    assert result['trace'] == ['route:semantic', 'write_todos', 'search_bm25', 'search_dense', 'search_hybrid', 'write_todos']
+    assert result['trace'] == ['route:semantic', 'write_todos', 'initial_search',
+                               'search_bm25', 'search_dense', 'search_hybrid', 'write_todos']
     assert result['todos'][0]['status'] == 'completed'
     assert 'Invoice A' in result['answer']
     assert {entry['text'] for entry in generator.input['evidence']} == {'Invoice A', 'Payment details'}
@@ -108,7 +109,7 @@ def test_large_result_can_be_read_after_an_invalid_file_request():
     assert messages['2-0']['line_count'] == 10
     assert 'error' in messages['3-0']
     assert messages['4-0']['items'][0]['page'] == 10
-    assert [item['page'] for item in generator.input['evidence']] == [10]
+    assert generator.input['evidence'][0]['page'] == 10
     assert generator.input['todos'][0]['status'] == 'blocked'
     assert 'Invoice A' in result['answer']
 
@@ -148,3 +149,35 @@ def test_query_temp_files_are_removed_when_planner_fails(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match='Planner interrupted'):
         build_graph(LargeCorpus(), Decisions(), Generator(), agent_model=planner).invoke({'question': 'Find invoice'})
     assert not list(tmp_path.iterdir())
+
+
+def test_sandbox_accepts_an_oversized_line_count(tmp_path):
+    sandbox = ResultSandbox(tmp_path)
+    ref = sandbox.save('search_bm25', [{'doc': 'book', 'page': 1, 'text': 'a passage'}])
+    page = sandbox.read(ref['file_id'], start_line=1, line_count=100)
+    assert page['items'][0]['text'] == 'a passage'
+    assert page['next_line'] is None
+
+
+def test_initial_retrieval_covers_todos_even_if_planner_stalls():
+    class TopicCorpus(Corpus):
+        def hybrid(self, query, k=8):
+            if query == 'alpha definition':
+                return [{'doc': 'alpha.pdf', 'page': 2, 'text': 'Alpha uses rotating backups.'}]
+            if query == 'beta definition':
+                return [{'doc': 'beta.pdf', 'page': 3, 'text': 'Beta processes inputs in parallel.'}]
+            return []
+
+    planner = Planner(
+        [('write_todos', {'items': [
+            {'task': 'Find the first mechanism', 'query': 'alpha definition'},
+            {'task': 'Find the second mechanism', 'query': 'beta definition'},
+        ]})],
+        [],
+        [],
+    )
+    generator = Generator()
+    build_graph(TopicCorpus(), Decisions(), generator, max_rounds=2, agent_model=planner).invoke(
+        {'question': 'Compare Alpha and Beta'},
+    )
+    assert {item['doc'] for item in generator.input['evidence']} == {'alpha.pdf', 'beta.pdf'}
