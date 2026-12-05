@@ -62,7 +62,8 @@ class Generator:
 
 
 def todo(status='pending'):
-    return ('write_todos', {'items': [{'task': 'Find the invoice', 'status': status}]})
+    return ('write_todos', {'items': [{'task': 'Find the invoice', 'status': status,
+                                     'sources': [{'doc': 'report', 'page': 1}] if status == 'completed' else []}]})
 
 
 @pytest.mark.parametrize('claims, missing, expected, checked', [
@@ -160,9 +161,9 @@ def test_document_dates_must_describe_the_requested_event(claim, passage, suppor
 
 
 @pytest.mark.parametrize('initial_status', ['pending', 'in_progress'])
-def test_todos_are_required_before_retrieval_and_replace_the_gate(initial_status):
+def test_todos_can_be_updated_after_retrieval(initial_status):
     planner = Planner(
-        [('search_bm25', {'query': 'too early'})],
+        [('search_bm25', {'query': 'invoice'})],
         [todo(initial_status)],
         [(name, {'query': 'invoice'}) for name in ('search_bm25', 'search_dense', 'search_hybrid')],
         [todo('completed')],
@@ -171,12 +172,12 @@ def test_todos_are_required_before_retrieval_and_replace_the_gate(initial_status
 
     result = build_graph(Corpus(), Decisions(), generator, agent_model=planner).invoke({'question': 'Find invoice'})
 
-    assert planner.bound[0] == {'write_todos'}
-    assert 'create a todo' in planner.observed[1][-1].content.lower()
+    assert {'write_todos', 'search_bm25'} <= planner.bound[0]
+    assert '"id": "initial"' in planner.observed[0][0].content
     created = next(m for m in planner.observed[2] if isinstance(m, ToolMessage) and m.name == 'write_todos')
     assert json.loads(created.content)['items'][0]['status'] == 'pending'
-    assert result['trace'] == ['route:semantic', 'write_todos', 'initial_search',
-                               'search_bm25', 'search_dense', 'search_hybrid', 'write_todos']
+    assert result['trace'][:3] == ['route:semantic', 'search_bm25', 'initial_search']
+    assert result['trace'][-4:] == ['search_bm25', 'search_dense', 'search_hybrid', 'write_todos']
     assert result['todos'][0]['status'] == 'completed'
     assert 'Invoice A' in result['answer']
     assert {entry['text'] for entry in generator.input['evidence']} == {'Invoice A', 'Payment details'}
@@ -307,7 +308,8 @@ def test_planner_tool_names_can_have_leading_whitespace():
     planner = Planner(
         [(' write_todos', {'items': [{'task': 'Find invoice', 'status': 'pending'}]})],
         [(' search_bm25', {'query': 'invoice'})],
-        [(' write_todos', {'items': [{'task': 'Find invoice', 'status': 'completed'}]})],
+        [(' write_todos', {'items': [{'task': 'Find invoice', 'status': 'completed',
+                                    'sources': [{'doc': 'report', 'page': 1}]}]})],
     )
     generator = Generator()
     result = build_graph(Corpus(), Decisions(), generator, max_rounds=2, agent_model=planner).invoke(
@@ -353,3 +355,21 @@ def test_todo_tool_normalizes_serialized_items_and_empty_slots():
     assert write_todos.invoke({'items': items}) == {
         'items': [{'task': 'Find the main fact', 'status': 'pending'}],
     }
+
+
+def test_agent_can_search_immediately_and_edits_reset_stale_evidence():
+    planner = Planner(
+        [('search_bm25', {'query': 'invoice'})],
+        [('write_todos', {'items': [{'id': 'initial', 'task': 'Find invoice', 'status': 'completed',
+                                    'sources': [{'doc': 'report', 'page': 1}]}]})],
+    )
+    result = build_graph(Corpus(), Decisions(), Generator(), agent_model=planner).invoke({'question': 'Find invoice'})
+    assert 'search_bm25' in result['trace']
+    assert result['todos'][0]['status'] == 'completed'
+    assert result['todos'][0]['sources'] == [{'doc': 'report', 'page': 1}]
+
+    edited = workflow.merge_todos(result['todos'], [
+        {'id': 'initial', 'task': 'Find payment', 'status': 'completed',
+         'sources': [{'doc': 'report', 'page': 1}]},
+    ], result['evidence'])
+    assert edited == [{'id': 'initial', 'task': 'Find payment', 'status': 'pending'}]
