@@ -50,6 +50,8 @@ def normalize_todo_items(items):
                 continue
             if isinstance(item.get('query'), str) and not item['query'].strip():
                 item = {**item, 'query': None}
+            if item.get('status') == 'in_progress':
+                item = {**item, 'status': 'pending'}
         normalized.append(item)
     return normalized
 

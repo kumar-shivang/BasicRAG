@@ -121,10 +121,11 @@ def test_document_dates_must_describe_the_requested_event(claim, passage, suppor
     assert requested_date_is_supported(question, claim, [{'passage': passage}]) is supported
 
 
-def test_todos_are_required_before_retrieval_and_replace_the_gate():
+@pytest.mark.parametrize('initial_status', ['pending', 'in_progress'])
+def test_todos_are_required_before_retrieval_and_replace_the_gate(initial_status):
     planner = Planner(
         [('search_bm25', {'query': 'too early'})],
-        [todo()],
+        [todo(initial_status)],
         [(name, {'query': 'invoice'}) for name in ('search_bm25', 'search_dense', 'search_hybrid')],
         [todo('completed')],
     )
@@ -134,6 +135,8 @@ def test_todos_are_required_before_retrieval_and_replace_the_gate():
 
     assert planner.bound[0] == {'write_todos'}
     assert 'create a todo' in planner.observed[1][-1].content.lower()
+    created = next(m for m in planner.observed[2] if isinstance(m, ToolMessage) and m.name == 'write_todos')
+    assert json.loads(created.content)['items'][0]['status'] == 'pending'
     assert result['trace'] == ['route:semantic', 'write_todos', 'initial_search',
                                'search_bm25', 'search_dense', 'search_hybrid', 'write_todos']
     assert result['todos'][0]['status'] == 'completed'
