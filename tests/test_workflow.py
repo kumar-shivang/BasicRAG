@@ -283,6 +283,7 @@ def test_comparison_searches_and_verifies_each_side_separately(recover_beta):
             if query == 'Beta processing' and recover_beta:
                 return [
                     {'doc': 'beta.pdf', 'page': 2, 'text': 'Beta only appears in the index.'},
+                    {'doc': 'beta.pdf', 'page': 4, 'text': 'Beta was mentioned in a separate study.'},
                     {'doc': 'beta.pdf', 'page': 3, 'text': 'Beta processes independent tasks in parallel.'},
                 ]
             return [{'doc': 'beta.pdf', 'page': 2, 'text': 'Beta only appears in the index.'}]
@@ -321,7 +322,10 @@ def test_comparison_searches_and_verifies_each_side_separately(recover_beta):
         ('How does Beta improve efficiency?', 'beta.pdf', 2),
     ]
     if recover_beta:
-        expected.append(('How does Beta improve efficiency?', 'beta.pdf', 3))
+        expected.extend([
+            ('How does Beta improve efficiency?', 'beta.pdf', 4),
+            ('How does Beta improve efficiency?', 'beta.pdf', 3),
+        ])
         assert '“Beta processes independent tasks in parallel.” [beta.pdf, p. 3]' in result['answer']
         assert 'grounding:comparison_retry' in result['trace']
     else:

@@ -323,21 +323,28 @@ def recover_comparison(generator, payload, verify_claim, verify_excerpt, sides=(
         tasks = [(None, payload['question'], passages) for passages in list(by_document.values())[:3]]
 
     facts, anchor_passages, trace, missing = [], [], [], []
+
+    def page_key(item):
+        return item['doc'], tuple(item.get('pages') or [item.get('page')])
+
     for subject, question, passages in tasks:
         if subject:
             missing.append(subject)
         if not passages:
             continue
         before = len(facts)
-        candidates, checked_pages = passages, set()
-        for attempt in range(2 if subject else 1):
+        by_page, checked_pages = {}, set()
+        if subject:
+            for item in passages:
+                by_page.setdefault(page_key(item), []).append(item)
+        retries = 0
+        for attempt, candidates in enumerate([passages, *by_page.values()]):
             if attempt:
-                candidates = [
-                    item for item in passages
-                    if (item['doc'], tuple(item.get('pages') or [item.get('page')])) not in checked_pages
-                ]
-                if len(facts) > before or not candidates:
+                if len(facts) > before or retries == 3:
                     break
+                if page_key(candidates[0]) in checked_pages:
+                    continue
+                retries += 1
             allowed = {key for item in candidates for key in item['excerpts']}
             instructions = (
                 'Return only excerpt IDs in the excerpts array, strongest first. Select up to three IDs '
@@ -372,7 +379,7 @@ def recover_comparison(generator, payload, verify_claim, verify_excerpt, sides=(
                 continue
             for key, quote in quotes:
                 item = index[key]
-                checked_pages.add((item['doc'], tuple(item.get('pages') or [item.get('page')])))
+                checked_pages.add(page_key(item))
                 if subject:
                     source = dict(item)
                 else:
