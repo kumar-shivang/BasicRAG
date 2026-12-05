@@ -245,9 +245,10 @@ def draft_answer(generator, payload, system, verify_claim, verify_excerpt=None, 
 def plan_comparison(generator, question, documents):
     response = generator.invoke(
         [('system', 'Split this two-subject comparison into two standalone evidence questions. '
-                    'Copy each subject verbatim from the question. Each question must mention only its '
+                    'Copy each subject as a short noun phrase from the question. Each question must mention only its '
                     'own subject and preserve what the user asks about it. Supply a short search query '
-                    'with the subject name and distinctive keywords. Set document to an exact catalog '
+                    'with the subject name and distinctive keywords for the shared comparison topic. '
+                    'Set document to an exact catalog '
                     'filename only if the question clearly refers to that document on this side. '
                     'Use null for a topic that could be discussed in multiple documents. Do not '
                     'assume an answer, add prerequisites or details, or answer the question.'),
@@ -258,14 +259,22 @@ def plan_comparison(generator, question, documents):
         sides = ComparisonPlan.model_validate_json(response.content).sides
     except (TypeError, ValidationError):
         return []
-    question = normalized_text(question).casefold()
-    first, second = (side.subject.casefold() for side in sides)
-    if first in second or second in first or any(
-        side.subject.casefold() not in question or side.subject.casefold() not in side.question.casefold()
-        for side in sides
-    ):
+    def words(value):
+        return ' ' + ' '.join(re.findall(r'[^\W_]+', value.casefold())) + ' '
+
+    first, second = (words(side.subject) for side in sides)
+    original = words(question)
+    if first in second or second in first or first not in original or second not in original:
         return []
-    return sides
+    focused = []
+    for side, subject, other in zip(sides, (first, second), (second, first)):
+        request = words(side.question)
+        if subject not in request or other in request:
+            side = side.model_copy(update={
+                'question': f'What do the sources establish about {side.subject} in relation to {side.query}?',
+            })
+        focused.append(side)
+    return focused
 
 
 def recover_comparison(generator, payload, verify_claim, verify_excerpt, sides=()):

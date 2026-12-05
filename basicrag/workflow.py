@@ -635,7 +635,13 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                         and any(section['id'] == 'comparison' for section in s['outline'])):
                     documents = {Path(doc).name: doc for doc in corpus.catalog()}
                     for side in plan_comparison(generator, s['question'], sorted(documents)):
+                        named = mentioned_documents(side.subject, list(documents.values())) or [
+                            doc for doc in documents.values() if Path(doc).stem.casefold() == side.subject.casefold()
+                        ]
+                        # Require a title match in the question before treating a catalog suggestion as a scope.
                         document = documents.get(side.document)
+                        if document not in named:
+                            document = named[0] if len(named) == 1 else None
                         scope = {'document_id': document} if document else {}
                         calls += 1
                         try:

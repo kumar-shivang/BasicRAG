@@ -27,7 +27,11 @@ def mentioned_documents(question: str, documents: list[str]) -> list[str]:
     for doc in documents:
         title = re.findall(r'[^\W_]+', Path(doc).stem.casefold())
         for start in range(len(title) - 1):
+            if title[start] in COMMON_QUERY_WORDS:
+                continue
             for end in range(start + 2, len(title) + 1):
+                if title[end - 1] in COMMON_QUERY_WORDS:
+                    continue
                 phrase = ' '.join(title[start:end])
                 if f' {phrase} ' in haystack:
                     aliases.setdefault(phrase, set()).add(doc)

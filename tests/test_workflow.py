@@ -286,7 +286,7 @@ def test_comparison_searches_and_verifies_each_side_separately():
             payload = json.loads(messages[-1][1])
             if 'sides' in format['properties']:
                 return AIMessage(content=json.dumps({'sides': [
-                    {'subject': 'Alpha', 'question': 'How does Alpha improve efficiency?',
+                    {'subject': 'Alpha', 'question': 'Compare how Alpha and Beta improve efficiency.',
                      'query': 'Alpha disk storage', 'document': 'alpha.pdf'},
                     {'subject': 'Beta', 'question': 'How does Beta improve efficiency?',
                      'query': 'Beta processing', 'document': 'beta.pdf'},
@@ -304,7 +304,7 @@ def test_comparison_searches_and_verifies_each_side_separately():
 
         def verify_excerpt(self, question, source):
             checks.append((question, source['doc']))
-            return question == 'How does Alpha improve efficiency?' and source['page'] == 5
+            return question == 'What do the sources establish about Alpha in relation to Alpha disk storage?' and source['page'] == 5
 
     graph = build_graph(PairCorpus(), GroundedDecisions(), GroundedGenerator(), max_rounds=1,
                         agent_model=Planner([], []))
@@ -312,7 +312,7 @@ def test_comparison_searches_and_verifies_each_side_separately():
 
     assert ('Alpha disk storage', 'alpha.pdf') in searches
     assert ('Beta processing', 'beta.pdf') in searches
-    assert checks == [('How does Alpha improve efficiency?', 'alpha.pdf'),
+    assert checks == [('What do the sources establish about Alpha in relation to Alpha disk storage?', 'alpha.pdf'),
                       ('How does Beta improve efficiency?', 'beta.pdf')]
     assert '“Alpha saves disk space.” [alpha.pdf, p. 5]' in result['answer']
     assert 'do not establish “Beta”' in result['answer']
