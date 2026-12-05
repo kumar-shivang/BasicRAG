@@ -291,11 +291,9 @@ def test_comparison_searches_and_verifies_each_side_separately():
                     {'subject': 'Beta', 'question': 'How does Beta improve efficiency?',
                      'query': 'Beta processing', 'document': 'beta.pdf'},
                 ]}))
-            if 'excerpt' in format['properties']:
+            if 'excerpts' in format['properties']:
                 snippet = payload['evidence'][0]['excerpts']
-                return AIMessage(content=json.dumps({
-                    'excerpt': next(iter(snippet)), 'quote': next(iter(snippet.values())),
-                }))
+                return AIMessage(content=json.dumps({'excerpts': ['E999.1', next(iter(snippet))]}))
             return AIMessage(content='{"claims":[],"complete":false,"missing":[]}')
 
     class GroundedDecisions(Decisions):
