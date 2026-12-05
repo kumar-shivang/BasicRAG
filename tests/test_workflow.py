@@ -380,6 +380,29 @@ def test_retrieval_workers_use_isolated_queries_under_the_existing_scope_budget(
     assert 'backup schedule' not in worker.observed[1][-1][1]
 
 
+def test_comparison_outline_guides_retrieval_and_orders_verified_sections():
+    class GroundedGenerator:
+        def invoke(self, messages, *, format):
+            payload = json.loads(messages[-1][1])
+            assert [slot['id'] for slot in payload['outline']] == ['evidence', 'comparison']
+            return AIMessage(content=json.dumps({'complete': True, 'missing': [], 'claims': [
+                {'text': 'The two entries provide different details.', 'sources': ['E1.1', 'E2.1'],
+                 'section': 'comparison'},
+                {'text': 'The report lists invoice A.', 'sources': ['E1.1'], 'section': 'evidence'},
+            ]}))
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            return True
+
+    planner = Planner([todo()], [todo('completed')])
+    result = build_graph(Corpus(), GroundedDecisions(), GroundedGenerator(), agent_model=planner).invoke(
+        {'question': 'Compare invoice and payment details'},
+    )
+    assert '"id": "comparison"' in planner.observed[0][0].content
+    assert result['answer'].index('Evidence by subject') < result['answer'].index('Comparison')
+
+
 def test_todo_tool_normalizes_serialized_items_and_empty_slots():
     from basicrag.workflow import write_todos
 

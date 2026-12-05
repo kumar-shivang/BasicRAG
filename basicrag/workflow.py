@@ -31,6 +31,7 @@ class State(TypedDict, total=False):
     seeded_queries: list[tuple[str, str | None]]
     citations: list[dict]
     verified_claims: list[dict]
+    outline: list[dict]
 
 
 class TodoSource(BaseModel):
@@ -43,6 +44,7 @@ class Todo(BaseModel):
     task: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None
     document_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] | None = None
+    section: Annotated[str, StringConstraints(pattern=r'^[\w-]{1,64}$')] | None = None
     sources: Annotated[list[TodoSource], Field(max_length=6)] | None = None
     status: Literal['pending', 'completed', 'blocked'] = 'pending'
 
@@ -249,12 +251,27 @@ def render_citations(text, passages):
     return answer, list(used.values())
 
 
-def answer_payload(question, mode, evidence, todos):
+def answer_outline(question, mode):
+    if mode == 'compare' or re.search(r'\b(compare|contrast|versus|differ)\b', question, re.I):
+        return [
+            {'id': 'evidence', 'title': 'Evidence by subject', 'goal': 'Give each requested side its own source-backed facts.'},
+            {'id': 'comparison', 'title': 'Comparison', 'goal': 'State the requested similarity or difference supported by those facts.'},
+        ]
+    if mode == 'multihop':
+        return [
+            {'id': 'evidence', 'title': 'Findings', 'goal': 'Establish each step with evidence and keep the entities distinct.'},
+            {'id': 'conclusion', 'title': 'Conclusion', 'goal': 'Connect only established steps to answer the question.'},
+        ]
+    return [{'id': 'answer', 'title': 'Answer', 'goal': 'Put the requested fact or result first.'}]
+
+
+def answer_payload(question, mode, evidence, todos, outline=None):
     passages = [
         {**item, 'doc': Path(item['doc']).name, 'source_marker': f'E{number}'} if item.get('doc') else item
         for number, item in enumerate(evidence, 1)
     ]
-    return {'mode': mode, 'question': question, 'evidence': passages, 'todos': todos}
+    return {'mode': mode, 'question': question, 'evidence': passages, 'todos': todos,
+            'outline': answer_outline(question, mode) if outline is None else outline}
 
 
 def generate_grounded(generator, payload, verify_claim):
@@ -263,10 +280,20 @@ def generate_grounded(generator, payload, verify_claim):
         answer = ('I could not verify an answer against the retrieved sources.'
                   if 'grounding:invalid_draft' in trace else NO_ANSWER)
         return {'answer': answer, 'citations': [], 'verified_claims': [], 'trace': trace}
-    paragraphs = []
+    outline = payload.get('outline') or []
+    sections = {section['id']: [] for section in outline} or {'answer': []}
+    default = next(iter(sections))
     for claim in claims:
         markers = ', '.join(dict.fromkeys(source['marker'] for source in claim['sources']))
-        paragraphs.append(f'{claim["text"]} [{markers}]')
+        sections.get(claim.get('section'), sections[default]).append(f'{claim["text"]} [{markers}]')
+    titles = {section['id']: section['title'] for section in outline}
+    paragraphs = []
+    for name, section_claims in sections.items():
+        if not section_claims:
+            continue
+        if len(sections) > 1:
+            paragraphs.append(f'**{titles[name]}**')
+        paragraphs.extend(section_claims)
     answer, citations = render_citations('\n\n'.join(paragraphs), payload['evidence'])
     if gaps:
         labels = ', '.join(f'“{phrase}”' for phrase in gaps)
@@ -350,10 +377,14 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                 f'Scope hints: {serialize(decision.document_ids)}.'
             )
             question = s['question']
+            outline = answer_outline(question, decision.mode)
             initial = {'id': 'initial', 'task': question[:600], 'status': 'pending'}
             return {
-                'decision': decision,
-                'messages': [SystemMessage(content=prompt + f'\nCurrent todos: {serialize([initial])}'),
+                'decision': decision, 'outline': outline,
+                'messages': [SystemMessage(content=prompt + f'\nAnswer outline: {serialize(outline)}. '
+                                           'Use section IDs on todos when helpful. The outline guides coverage; '
+                                           'revise the todos as evidence becomes available. '
+                                           f'\nCurrent todos: {serialize([initial])}'),
                              HumanMessage(content=question)],
                 'rounds': 0, 'calls': 0, 'evidence': [], 'todos': [initial], 'stopped': False, 'seeded_queries': [],
                 'trace': [f'route:{decision.mode}'],
@@ -496,7 +527,7 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
             verify_claim = getattr(decisions, 'verify_claim', None) if mode != 'direct' else None
             if mode != 'direct' and not s['evidence']:
                 return {'answer': NO_ANSWER, 'citations': []}
-            payload = answer_payload(s['question'], mode, s['evidence'], s['todos'])
+            payload = answer_payload(s['question'], mode, s['evidence'], s['todos'], s['outline'])
             if verify_claim is not None:
                 result = generate_grounded(generator, payload, verify_claim)
                 result['trace'] = [*s['trace'], *result['trace']]

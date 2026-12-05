@@ -27,6 +27,7 @@ ExcerptID = Annotated[str, StringConstraints(pattern=r'^E[1-9][0-9]*\.[1-9][0-9]
 class Claim(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=420)]
     sources: Annotated[list[ExcerptID], Field(min_length=1, max_length=4)]
+    section: Annotated[str, StringConstraints(pattern=r'^[\w-]{1,64}$')] | None = None
 
 
 class Draft(BaseModel):
@@ -92,6 +93,7 @@ def draft_answer(generator, payload, system, verify_claim):
         'without citations or markup in its text, followed by sources, a list of excerpt IDs '
         'such as E2.1. Select only excerpts that establish the fact or relationship you are '
         'claiming. Include adjacent excerpts if a relevant sentence crosses their boundary. '
+        'Use section IDs from the answer outline to place each claim. Leave unsupported sections empty. '
         'Write one claim per requested fact. For a simple who, what, or when question, one '
         'claim may be enough. Do not include additional context or background unless the '
         'question asks for it. Copy names, dates, and quantities as written in the evidence. '
@@ -170,6 +172,8 @@ def draft_answer(generator, payload, system, verify_claim):
                     reason = 'unsupported_claim'
                 else:
                     accepted[key] = {'text': claim.text, 'sources': sources}
+                    if any(section['id'] == claim.section for section in payload.get('outline', [])):
+                        accepted[key]['section'] = claim.section
                     continue
             trace.append(f'grounding:{reason}')
             rejected.append({'text': claim.text, 'sources': claim.sources, 'reason': reason})
