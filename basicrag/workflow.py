@@ -10,7 +10,7 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
-from .grounding import (NO_ANSWER, PARTIAL_ANSWER, draft_answer, exact_source_quote,
+from .grounding import (NO_ANSWER, PARTIAL_ANSWER, build_comparison_from_facts, draft_answer, exact_source_quote,
                         normalized_text, plan_comparison, recover_comparison, requested_date_is_supported, source_text)
 from .providers import Decision, DecisionModel
 from .sandbox import INLINE_CHARS, ResultSandbox, serialize
@@ -292,9 +292,14 @@ def answer_payload(question, mode, evidence, todos, outline=None, recorded_facts
             'recorded_facts': records}
 
 
-def generate_grounded(generator, payload, verify_claim, verify_excerpt=None, *, comparison_sides=()):
+def generate_grounded(generator, payload, verify_claim, verify_excerpt=None, *, comparison_sides=(),
+                      verify_comparison_fact=None):
     comparison = any(section['id'] == 'comparison' for section in payload.get('outline', []))
-    if comparison_sides:
+    if comparison_sides and verify_comparison_fact:
+        claims, complete, gaps, trace = build_comparison_from_facts(
+            generator, payload, verify_claim, verify_comparison_fact, comparison_sides,
+        )
+    elif comparison_sides:
         claims, complete, gaps, trace = recover_comparison(
             generator, payload, verify_claim, verify_excerpt, comparison_sides,
         )
@@ -357,6 +362,7 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
         tools = build_tools(corpus, tables)
         verify_claim = getattr(decisions, 'verify_claim', None)
         verify_excerpt = getattr(decisions, 'verify_excerpt', None)
+        verify_comparison_fact = getattr(decisions, 'verify_comparison_fact', None)
 
         @tool
         def read_result(file_id: str, start_line: int = 1, line_count: int = 3) -> dict:
@@ -667,6 +673,7 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                         trace.append('grounding:comparison_search')
                 result = generate_grounded(
                     generator, payload, verify_claim, verify_excerpt, comparison_sides=comparison_sides,
+                    verify_comparison_fact=verify_comparison_fact,
                 )
                 result['trace'] = [*trace, *result['trace']]
                 result['calls'] = calls

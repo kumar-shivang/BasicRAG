@@ -8,7 +8,7 @@ pytest.importorskip('langchain_text_splitters')
 from langchain_core.messages import AIMessage, ToolMessage
 
 from basicrag.providers import Decision
-from basicrag.grounding import requested_date_is_supported
+from basicrag.grounding import ComparisonSide, requested_date_is_supported
 from basicrag.sandbox import INLINE_CHARS, ResultSandbox, serialize
 from basicrag import workflow
 from basicrag.workflow import build_graph
@@ -333,6 +333,43 @@ def test_comparison_searches_and_verifies_each_side_separately(recover_beta):
     assert checks == expected
     assert '“Alpha saves disk space.” [alpha.pdf, p. 5]' in result['answer']
     assert 'appears in the index' not in result['answer']
+
+
+def test_comparison_answer_uses_verified_facts_from_multiple_windows():
+    question = 'Compare how Alpha and Beta improve efficiency.'
+    payload = workflow.answer_payload(question, 'compare', [
+        {'doc': 'alpha.pdf', 'page': 2, 'text': 'Alpha skips duplicate blocks. This reduces its disk use.'},
+        {'doc': 'alpha.pdf', 'page': 3, 'text': 'Alpha also reuses a shared cache.'},
+        {'doc': 'beta.pdf', 'page': 4, 'text': 'pne I2 143.44 27 see _' },
+    ], [])
+    sides = [(ComparisonSide(subject='Alpha', question='How does Alpha improve efficiency?', query='Alpha'), ['E1', 'E2']),
+             (ComparisonSide(subject='Beta', question='How does Beta improve efficiency?', query='Beta'), ['E3'])]
+    checked = []
+
+    class Model:
+        def invoke(self, messages, *, format):
+            windows = json.loads(messages[-1][1])['windows']
+            marker = windows[0]['id']
+            facts = {
+                'E1': [{'window': 'E1', 'aspect': 'effect', 'fact': 'Skipping duplicate blocks reduces Alpha’s disk use.'},
+                       {'window': 'E3', 'aspect': 'effect', 'fact': 'Beta saves disk space.'}],
+                'E2': [{'window': 'E2', 'aspect': 'mechanism', 'fact': 'Alpha reuses a shared cache.'}],
+                'E3': [{'window': 'E3', 'aspect': 'mechanism', 'fact': 'Beta caches every result.'}],
+            }
+            return AIMessage(content=json.dumps({'facts': facts[marker]}))
+
+    def verify(side_question, fact, source):
+        checked.append((side_question, source['page']))
+        return 'unsupported' if source['page'] == 4 else 'supported'
+
+    result = workflow.generate_grounded(Model(), payload, lambda *args: False, lambda *args: False,
+                                         comparison_sides=sides, verify_comparison_fact=verify)
+    assert checked == [('How does Alpha improve efficiency?', 2), ('How does Alpha improve efficiency?', 3),
+                       ('How does Beta improve efficiency?', 4)]
+    assert 'Skipping duplicate blocks reduces Alpha’s disk use. [alpha.pdf, p. 2]' in result['answer']
+    assert 'Alpha reuses a shared cache. [alpha.pdf, p. 3]' in result['answer']
+    assert 'requested details for “Beta”' in result['answer']
+    assert 'Beta caches every result' not in result['answer']
 
 
 @pytest.mark.parametrize('claim, passage, supported', [
