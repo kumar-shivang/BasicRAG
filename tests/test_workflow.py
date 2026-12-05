@@ -110,6 +110,44 @@ def test_answer_only_emits_located_and_verified_claims(claims, missing, expected
         assert result['verified_claims'][0]['sources'][0]['quote'] == 'Invoice A'
 
 
+def test_repair_keeps_verified_claims_and_checks_every_replacement():
+    first = [
+        {'text': 'The invoice is A.', 'sources': ['E1.1']},
+        {'text': 'The payment was logged on Friday.', 'sources': ['E2.1']},
+    ]
+    second = [
+        *first,
+        {'text': 'The report includes payment details.', 'sources': ['E2.1']},
+        {'text': 'The balance was $20.', 'sources': ['E9.1']},
+    ]
+    drafts = iter([first, second])
+    checked = []
+
+    class GroundedGenerator:
+        def invoke(self, messages, *, format):
+            return AIMessage(content=json.dumps({'claims': next(drafts), 'complete': True, 'missing': []}))
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            checked.append(claim)
+            return claim in ('The invoice is A.', 'The report includes payment details.')
+
+    planner = Planner([todo()], [todo('completed')])
+    result = build_graph(Corpus(), GroundedDecisions(), GroundedGenerator(), agent_model=planner).invoke(
+        {'question': 'Find the invoice and its payment details'},
+    )
+
+    assert [claim['text'] for claim in result['verified_claims']] == [
+        'The invoice is A.', 'The report includes payment details.',
+    ]
+    assert checked == [
+        'The invoice is A.', 'The payment was logged on Friday.', 'The report includes payment details.',
+    ]
+    assert result['citations'] == [{'doc': 'report', 'page': 1}, {'doc': 'report', 'page': 2}]
+    assert 'Friday' not in result['answer']
+    assert '$20' not in result['answer']
+
+
 @pytest.mark.parametrize('claim, passage, supported', [
     ('The book was written from 1864 to 1869.', 'WAR AND PEACE 1864-1869. Parts IX, X and XI.', False),
     ('The book was published from 1864 to 1869.', 'The book was written from 1864 to 1869.', False),

@@ -103,47 +103,81 @@ def draft_answer(generator, payload, system, verify_claim):
         'For missing, copy up to three short phrases directly from the question that identify '
         'the unsupported parts. Use an empty list when every requested part is supported.'
     )
-    response = generator.invoke(
-        [('system', system + '\n' + prompt), ('human', serialize(payload))],
-        format=Draft.model_json_schema(),
-    )
-    try:
-        draft = json.loads(response.content)
-        if not isinstance(draft, dict) or not isinstance(draft.get('claims'), list):
-            raise ValueError('Invalid answer structure')
-    except (TypeError, ValueError):
-        return [], False, [], ['grounding:invalid_draft']
-
-    accepted, trace = [], []
-    claims = draft['claims'][:8]
-    missing = draft.get('missing')
-    gaps = []
-    if isinstance(missing, list):
-        question = ' '.join(payload['question'].split())
-        for phrase in missing[:3]:
-            if isinstance(phrase, str):
-                phrase = ' '.join(phrase.split())
-                if 4 <= len(phrase) <= 160 and phrase in question and phrase not in gaps:
-                    gaps.append(phrase)
-    complete = draft.get('complete') is True and len(claims) == len(draft['claims']) and not gaps
-    for draft_claim in claims:
+    accepted, trace, attempted = {}, [], set()
+    rejected, gaps, complete = [], [], False
+    question = ' '.join(payload['question'].split())
+    for attempt in range(2):
+        instructions, inputs = system + '\n' + prompt, payload
+        if attempt:
+            trace.append('grounding:repair')
+            instructions += (
+                '\nKeep the verified facts. Return only additional claims for requested details. '
+                'Split rejected statements into individual facts, simplify them to what the source '
+                'says, or choose a better excerpt. Copy exact names from the source. '
+                'Leave unsupported details out and assess completeness for the full answer.'
+            )
+            inputs = {
+                **payload, 'verified_facts': [claim['text'] for claim in accepted.values()],
+                'rejected_claims': rejected,
+            }
+        response = generator.invoke(
+            [('system', instructions), ('human', serialize(inputs))],
+            format=Draft.model_json_schema(),
+        )
         try:
-            claim = Claim.model_validate(draft_claim)
-        except ValidationError:
-            trace.append('grounding:invalid_claim')
+            draft = json.loads(response.content)
+            if not isinstance(draft, dict) or not isinstance(draft.get('claims'), list):
+                raise ValueError('Invalid answer structure')
+        except (TypeError, ValueError):
+            trace.append('grounding:invalid_draft')
             continue
-        if re.search(r'[\r\n\[\]<>]', claim.text):
-            trace.append('grounding:invalid_claim')
-            continue
-        if any(excerpt_id not in index for excerpt_id in claim.sources):
-            trace.append('grounding:unknown_excerpt')
-            continue
-        sources = [index[excerpt_id] for excerpt_id in dict.fromkeys(claim.sources)]
-        if not requested_date_is_supported(payload['question'], claim.text, sources):
-            trace.append('grounding:unlinked_document_date')
-            continue
-        if not verify_claim(payload['question'], claim.text, sources):
-            trace.append('grounding:unsupported_claim')
-            continue
-        accepted.append({'text': claim.text, 'sources': sources})
-    return accepted, complete and len(accepted) == len(claims), gaps, [*trace, f'grounding:accepted:{len(accepted)}']
+
+        rejected = []
+        missing = draft.get('missing')
+        attempt_gaps = []
+        if isinstance(missing, list):
+            for phrase in missing[:3]:
+                if isinstance(phrase, str):
+                    phrase = ' '.join(phrase.split())
+                    if 4 <= len(phrase) <= 160 and phrase in question and phrase not in attempt_gaps:
+                        attempt_gaps.append(phrase)
+        count_before = len(accepted)
+        failure = len(draft['claims']) > 8
+        for draft_claim in draft['claims'][:8]:
+            try:
+                claim = Claim.model_validate(draft_claim)
+            except ValidationError:
+                trace.append('grounding:invalid_claim')
+                failure = True
+                continue
+            key = claim.text.casefold().rstrip('.')
+            if key in accepted:
+                continue
+            citation_ids = tuple(sorted(set(claim.sources)))
+            if (key, citation_ids) in attempted:
+                failure = True
+                continue
+            attempted.add((key, citation_ids))
+            if re.search(r'[\r\n\[\]<>]', claim.text):
+                reason = 'invalid_claim'
+            elif any(excerpt_id not in index for excerpt_id in citation_ids):
+                reason = 'unknown_excerpt'
+            else:
+                sources = [index[excerpt_id] for excerpt_id in citation_ids]
+                if not requested_date_is_supported(payload['question'], claim.text, sources):
+                    reason = 'unlinked_document_date'
+                elif not verify_claim(payload['question'], claim.text, sources):
+                    reason = 'unsupported_claim'
+                else:
+                    accepted[key] = {'text': claim.text, 'sources': sources}
+                    continue
+            trace.append(f'grounding:{reason}')
+            rejected.append({'text': claim.text, 'sources': claim.sources, 'reason': reason})
+            failure = True
+        if not attempt or len(accepted) > count_before:
+            gaps = attempt_gaps
+            complete = draft.get('complete') is True and not gaps and not failure
+        if not failure and (accepted or not draft['claims']):
+            break
+
+    return list(accepted.values()), complete, gaps, [*trace, f'grounding:accepted:{len(accepted)}']
