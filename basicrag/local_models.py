@@ -40,10 +40,30 @@ class LocalEmbedder(Embeddings):
         return self._encode([prompt+text])[0].tolist()
 
 class LocalReranker:
-    def __init__(self,path): self.path=Path(path); self._model=None
-    def score(self,query,texts):
-        if not texts: return []
+    def __init__(self, path, *, device='cpu', manager=None):
+        self.path = Path(path)
+        self.device = device
+        self.manager = manager if device == 'cuda' else None
+        self._model = None
+        if self.manager is not None:
+            self.manager.register('reranker', self.unload, lambda: self._model is not None)
+
+    def unload(self):
+        self._model = None
+        if self.device == 'cuda':
+            import torch
+            torch.cuda.empty_cache()
+
+    def _score(self, query, texts):
         if self._model is None:
             from sentence_transformers import CrossEncoder
-            self._model=CrossEncoder(str(self.path.resolve()),device='cpu',local_files_only=True,trust_remote_code=False,max_length=1024)
-        return [float(s) for s in self._model.predict([(query,t) for t in texts],batch_size=8)]
+            self._model = CrossEncoder(str(self.path.resolve()), device=self.device,
+                                       local_files_only=True, trust_remote_code=False, max_length=1024)
+        return [float(score) for score in self._model.predict([(query, text) for text in texts], batch_size=8)]
+
+    def score(self, query, texts):
+        if not texts:
+            return []
+        if self.manager is not None:
+            return self.manager.run('reranker', lambda: self._score(query, texts))
+        return self._score(query, texts)

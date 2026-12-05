@@ -181,3 +181,17 @@ def test_initial_retrieval_covers_todos_even_if_planner_stalls():
         {'question': 'Compare Alpha and Beta'},
     )
     assert {item['doc'] for item in generator.input['evidence']} == {'alpha.pdf', 'beta.pdf'}
+
+
+def test_planner_tool_names_can_have_leading_whitespace():
+    planner = Planner(
+        [(' write_todos', {'items': [{'task': 'Find invoice', 'status': 'pending'}]})],
+        [(' search_bm25', {'query': 'invoice'})],
+        [(' write_todos', {'items': [{'task': 'Find invoice', 'status': 'completed'}]})],
+    )
+    generator = Generator()
+    result = build_graph(Corpus(), Decisions(), generator, max_rounds=2, agent_model=planner).invoke(
+        {'question': 'Find invoice'},
+    )
+    assert result['todos'][0]['status'] == 'completed'
+    assert 'search_bm25' in result['trace']

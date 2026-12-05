@@ -44,7 +44,7 @@ Optional: `basicrag --models /path/to/models --db /path/to/corpus.sqlite index r
 |---|---|---|
 | d1-2B | GPU BF16 (CPU FP32 optional) | Lazy load, evict on OOM, released at process exit |
 | Qwen3 embedding | CPU by default, CUDA with `basicrag --embedding-device cuda index …` or `basicrag --embedding-device cuda ask …` | Lazy loaded on embedding/search. On CUDA it can be evicted on OOM and reloaded on demand. |
-| BGE reranker | CPU | Lazy loaded only when reranking |
+| BGE reranker | CPU by default, CUDA with `basicrag --rerank-device cuda ask …` | Lazy loaded on reranking. On CUDA it can be evicted on OOM and reloaded on demand. |
 | Docling/TableFormer | CUDA by default | One disposable child process per PDF, exits after extraction |
 | LFM3-1.7B | Ollama GPU placement | Lazy load on inference; 120-second keep-alive; explicit unload on session exit |
 | LFM3-VL-2B | Ollama GPU placement | Lazy load on first figure; 120-second keep-alive; unload after indexing |

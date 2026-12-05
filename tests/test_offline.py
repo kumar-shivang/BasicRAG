@@ -85,3 +85,29 @@ def test_cuda_embeddings_use_the_residency_manager(tmp_path, monkeypatch):
     manager.models["embedding"].unload()
     assert not manager.models["embedding"].resident()
     assert events == ["cuda", "empty_cache"]
+
+
+def test_cuda_reranker_is_managed(tmp_path, monkeypatch):
+    from basicrag.local_models import LocalReranker
+    from basicrag.residency import Residency
+
+    manager = Residency()
+    events = []
+
+    class FakeCrossEncoder:
+        def __init__(self, path, *, device, **kwargs):
+            events.append(device)
+
+        def predict(self, pairs, **kwargs):
+            assert manager.active == {'reranker'}
+            return [0.5 for _ in pairs]
+
+    monkeypatch.setitem(sys.modules, 'sentence_transformers', SimpleNamespace(CrossEncoder=FakeCrossEncoder))
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(
+        cuda=SimpleNamespace(empty_cache=lambda: events.append('empty_cache')),
+    ))
+    reranker = LocalReranker(tmp_path, device='cuda', manager=manager)
+    assert reranker.score('query', ['passage']) == [0.5]
+    manager.models['reranker'].unload()
+    assert not manager.models['reranker'].resident()
+    assert events == ['cuda', 'empty_cache']
