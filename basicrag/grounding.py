@@ -366,6 +366,8 @@ def build_comparison_from_facts(generator, payload, verify_claim, verify_fact, s
                             'changes. Start with the focus sentence for each window, using its neighbors '
                             'to resolve references. Name the subject and any named standard or method '
                             'that explains the requested mechanism, and write a complete sentence. '
+                            'Describe a specific implementation as a specific example. Keep each fact '
+                            'to one relevant assertion. Omit unrelated claims of novelty or exclusivity. '
                             'Use only readable text in '
                             'the supplied windows. Do not infer a recording practice from isolated values, '
                             'labels or OCR fragments. Include the window ID for each fact. Return an empty '
