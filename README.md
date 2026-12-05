@@ -75,21 +75,26 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  Q[Question] --> R[Typed decision model]
+  Q[Question] --> R[Typed route]
   R -->|Direct| G[Answer generator]
   R -->|Summary| S[Bounded OCR scan] --> G
-  R -->|Retrieval / table / mixed| A[Tool-calling planner]
-  A -->|Tool calls| T[Execute tools and record evidence]
-  T --> E[Evidence gate]
-  A -->|Done| E
-  E -->|Insufficient, budget remaining| A
-  E -->|Sufficient or budget exhausted| G
+  R -->|Retrieval / table / mixed| P[Create todo list]
+  P --> A[Tool-calling planner]
+  A --> T[Execute tools and update todos]
+  T -->|Large result| F[Result file]
+  F -->|Read selected lines| A
+  T -->|Pending work and remaining budget| A
+  T -->|Todo list resolved or budget exhausted| G
 ```
 
-Routing is a hint, not a tool allowlist. Modes: exact, semantic, multihop, compare, aggregate, summary, direct, tabular, mixed. The planner can switch methods on each iteration. The independent answer model uses collected evidence, not the planner's free-form draft. Table/mixed/aggregate routes require an executed table query; mixed also requires text evidence. CLI bounds: four planner rounds, 12 tool calls, 16k evidence characters and 16k scan characters. The LFM context is set to 16,384 tokens with a 1,024-token generation cap; history has an approximate character budget. These are initial heuristics, not calibrated token limits.
+Routing suggests a retrieval strategy. For retrieval questions, the planner starts by calling `write_todos` and can switch tools as it resolves tasks. It marks each item completed or blocked and passes the collected evidence and remaining gaps to the answer generator. Numerical table claims still require executed table results.
+
+Tool outputs over 4,000 characters are written to a temporary directory for the current query. The planner receives a file ID and can read selected lines with `read_result`. Explicit reads take priority when fitting evidence into the answer context. The directory is removed when the query ends. The CLI allows one initial planning round, four further planning rounds, 12 retrieval or file-read calls, 16,000 evidence characters, and 16,000 scan characters. Ollama uses a 16,384-token context and a 1,024-token generation cap.
 
 | Tool | Behavior |
 |---|---|
+| write_todos | create or update the plan with pending, completed, and blocked items |
+| read_result | page through a saved result using its query-local file ID |
 | search_bm25 | independent lexical retrieval |
 | search_dense | independent semantic retrieval |
 | search_hybrid | BM25 + dense + RRF + optional reranking |
@@ -104,7 +109,7 @@ The table query plan supports select, count, sum, avg, min, max, filters and gro
 ## Known limitations
 
 - No claim of complete table detection or accurate numerical OCR; no real PDF benchmark run. No pixel-level reconciliation, multi-page stitching, extractor fallback, semantic-role classifier, unit conversion, cross-table joins, or typed Parquet export yet. CSV/JSON are retained; typed DuckDB tables are constructed on demand.
-- Whole-corpus counts and multi-table exhaustive computations are not guaranteed; each execution is explicitly scoped to one table. Summary uses one bounded scan rather than map-reduce. No deterministic citation/answer verification yet; the evidence model is only a gate, not proof of correctness.
+- Table computations are scoped to one table and may have limited corpus coverage. Summary uses one bounded scan. Todo completion is the planner's assessment, and citation and answer verification are still manual.
 - Liquid d1 is the experimental non-generative decision baseline; it is not native Jev. d1 does not produce free-form subqueries; LFM handles tool arguments. Column profiling remains heuristic; d1-based column classification is not yet implemented. Exact substring matching, incremental indexing, ANN and production concurrency are future work.
 - Local testing uses synthetic tables and fake providers. No real model downloads, dependency resolution, RTX 2000 Ada benchmark, real picture extraction/caption quality, or air-gapped inference have been verified here. OOM recovery is unit-tested with simulated errors, not actual CUDA pressure. The basic chunker may split long caption tags across chunks. Run full tests with dependencies and validate on actual PDFs before using results for decisions.
 

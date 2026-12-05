@@ -1,35 +1,150 @@
+import json
+
 import pytest
+
 pytest.importorskip('langgraph')
 pytest.importorskip('langchain_core')
 pytest.importorskip('langchain_text_splitters')
-from langchain_core.messages import AIMessage
-from basicrag.workflow import build_graph, build_tools
-from basicrag.providers import Decision, Assessment
+from langchain_core.messages import AIMessage, ToolMessage
+
+from basicrag.providers import Decision
+from basicrag.sandbox import INLINE_CHARS, ResultSandbox, serialize
+from basicrag import workflow
+from basicrag.workflow import build_graph
+
 
 class Corpus:
-    def catalog(self): return ['report']
-    def search(self,q): return [{'id':'a','doc':'report','page':1,'text':'Invoice A'}]
-    def semantic(self,q): return [{'id':'b','doc':'report','page':2,'text':'Payment details'}]
-    def hybrid(self,q): return self.search(q)+self.semantic(q)
-    def read(self,doc,page): return [{'doc':doc,'page':page,'text':'Invoice A'}]
+    def catalog(self):
+        return ['report']
+
+    def search(self, query):
+        return [{'id': 'a', 'doc': 'report', 'page': 1, 'text': 'Invoice A'}]
+
+    def semantic(self, query):
+        return [{'id': 'b', 'doc': 'report', 'page': 2, 'text': 'Payment details'}]
+
+    def hybrid(self, query):
+        return self.search(query) + self.semantic(query)
+
 
 class Decisions:
-    def route(self,q,catalog): return Decision(mode='semantic',confidence=1)
-    def assess(self,q,evidence): return Assessment(sufficient=True)
+    def route(self, question, catalog):
+        return Decision(mode='semantic', confidence=1)
+
+    def assess(self, question, evidence):
+        pytest.fail('The todo workflow must not invoke the binary evidence gate')
+
 
 class Planner:
-    def __init__(self): self.n=0
-    def bind_tools(self,tools): return self
-    def invoke(self,messages):
-        self.n+=1
-        if self.n==1:
-            return AIMessage(content='',tool_calls=[{'name':n,'args':{'query':'invoice'},'id':str(i)} for i,n in enumerate(['search_bm25','search_dense','search_hybrid'])])
-        return AIMessage(content='Done')
+    def __init__(self, *turns):
+        self.turns = iter(turns)
+        self.bound = []
+        self.observed = []
+
+    def bind_tools(self, tools):
+        self.bound.append({tool.name for tool in tools})
+        return self
+
+    def invoke(self, messages):
+        self.observed.append(messages)
+        calls = next(self.turns)
+        return AIMessage(content='', tool_calls=[
+            {'name': name, 'args': args, 'id': f'{len(self.observed)}-{i}'}
+            for i, (name, args) in enumerate(calls)
+        ])
+
 
 class Generator:
-    def invoke(self,messages): return AIMessage(content='Invoice A [report, p. 1]')
+    def invoke(self, messages):
+        self.input = json.loads(messages[-1][1])
+        return AIMessage(content='Invoice A [report, p. 1]')
 
-def test_agent_calls_independent_retrievers():
-    result=build_graph(Corpus(),Decisions(),Generator(),agent_model=Planner()).invoke({'question':'Find invoice'})
-    assert all(t in result['trace'] for t in ('search_bm25','search_dense','search_hybrid'))
-    assert result['sufficient'] and 'Invoice A' in result['answer']
+
+def todo(status='pending'):
+    return ('write_todos', {'items': [{'task': 'Find the invoice', 'status': status}]})
+
+
+def test_todos_are_required_before_retrieval_and_replace_the_gate():
+    planner = Planner(
+        [('search_bm25', {'query': 'too early'})],
+        [todo()],
+        [(name, {'query': 'invoice'}) for name in ('search_bm25', 'search_dense', 'search_hybrid')],
+        [todo('completed')],
+    )
+    generator = Generator()
+
+    result = build_graph(Corpus(), Decisions(), generator, agent_model=planner).invoke({'question': 'Find invoice'})
+
+    assert planner.bound[0] == {'write_todos'}
+    assert 'create a todo' in planner.observed[1][-1].content.lower()
+    assert result['trace'] == ['route:semantic', 'write_todos', 'search_bm25', 'search_dense', 'search_hybrid', 'write_todos']
+    assert result['todos'][0]['status'] == 'completed'
+    assert 'Invoice A' in result['answer']
+    assert {entry['text'] for entry in generator.input['evidence']} == {'Invoice A', 'Payment details'}
+
+
+def test_large_result_can_be_read_after_an_invalid_file_request():
+    class LargeCorpus(Corpus):
+        def search(self, query):
+            return [
+                {'doc': 'report', 'page': page, 'text': f'page {page} ' + 'x' * 650}
+                for page in range(1, 11)
+            ]
+
+    planner = Planner(
+        [todo()],
+        [('search_bm25', {'query': 'invoice'})],
+        [('read_result', {'file_id': '../../etc/passwd'})],
+        [('read_result', {'file_id': 'result-1', 'start_line': 10, 'line_count': 1})],
+        [todo('blocked')],
+    )
+    generator = Generator()
+
+    result = build_graph(LargeCorpus(), Decisions(), generator, agent_model=planner).invoke({'question': 'Find invoice'})
+
+    messages = {message.tool_call_id: json.loads(message.content)
+                for message in planner.observed[-1] if isinstance(message, ToolMessage)}
+    assert messages['2-0']['file_id'] == 'result-1'
+    assert messages['2-0']['line_count'] == 10
+    assert 'error' in messages['3-0']
+    assert messages['4-0']['items'][0]['page'] == 10
+    assert [item['page'] for item in generator.input['evidence']] == [10]
+    assert generator.input['todos'][0]['status'] == 'blocked'
+    assert 'Invoice A' in result['answer']
+
+
+def test_result_file_pages_are_bounded_and_preserve_large_json(tmp_path):
+    sandbox = ResultSandbox(tmp_path)
+    original = {'rows': [{'amount': i, 'label': 'data ' * 50} for i in range(60)]}
+    ref = sandbox.save('query_table', original)
+    fragments = []
+    line = 1
+    while line is not None:
+        page = sandbox.read(ref['file_id'], start_line=line, line_count=8)
+        assert len(serialize(page)) <= INLINE_CHARS
+        assert page['source_tool'] == 'query_table'
+        assert page['next_line'] is None or page['next_line'] > line
+        fragments.extend(item['text'] for item in page['items'])
+        line = page['next_line']
+    assert json.loads(''.join(fragments)) == original
+
+
+def test_query_temp_files_are_removed_when_planner_fails(monkeypatch, tmp_path):
+    temporary_directory = workflow.TemporaryDirectory
+    monkeypatch.setattr(workflow, 'TemporaryDirectory', lambda **kwargs: temporary_directory(dir=tmp_path, **kwargs))
+
+    class FailingPlanner(Planner):
+        def invoke(self, messages):
+            if len(self.observed) == 2:
+                assert next(tmp_path.glob('*/result-1')).is_file()
+                raise RuntimeError('Planner interrupted')
+            return super().invoke(messages)
+
+    class LargeCorpus(Corpus):
+        def search(self, query):
+            return [{'doc': 'report', 'page': 1, 'text': 'x' * 5000}]
+
+    planner = FailingPlanner([todo()], [('search_bm25', {'query': 'invoice'})])
+    with pytest.raises(RuntimeError, match='Planner interrupted'):
+        build_graph(LargeCorpus(), Decisions(), Generator(), agent_model=planner).invoke({'question': 'Find invoice'})
+    assert not list(tmp_path.iterdir())
