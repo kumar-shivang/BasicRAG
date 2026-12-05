@@ -64,6 +64,45 @@ def todo(status='pending'):
     return ('write_todos', {'items': [{'task': 'Find the invoice', 'status': status}]})
 
 
+@pytest.mark.parametrize('claims, expected, checked', [
+    ([
+        {'text': 'The invoice is A.', 'sources': [{'marker': 'E1', 'quote': 'Invoice A'}]},
+        {'text': 'It was paid yesterday.', 'sources': [{'marker': 'E2', 'quote': 'Payment details'}]},
+        {'text': 'The balance was $10.', 'sources': [{'marker': 'E2', 'quote': 'Balance $10'}]},
+        {'text': 'The due date was 2025.', 'sources': [
+            {'marker': 'E1', 'quote': 'Invoice A'}, {'marker': 'E42', 'quote': 'Due in 2025'},
+        ]},
+    ], 'The invoice is A. [report, p. 1]\n\nThe retrieved sources do not establish the remaining details.',
+        ['The invoice is A.', 'It was paid yesterday.']),
+    ([
+        {'text': 'It was paid yesterday.', 'sources': [{'marker': 'E2', 'quote': 'Payment details'}]},
+    ], 'The retrieved sources do not establish an answer to this question.', ['It was paid yesterday.']),
+])
+def test_answer_only_emits_located_and_verified_claims(claims, expected, checked):
+    class GroundedGenerator:
+        def invoke(self, messages, *, format):
+            assert 'claims' in format['properties']
+            return AIMessage(content=json.dumps({'claims': claims, 'complete': True}))
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            calls.append(claim)
+            assert question == 'Find the invoice and when it was paid'
+            assert sources[0]['doc'] == 'report'
+            assert sources[0]['quote'] in sources[0]['passage']
+            return claim == 'The invoice is A.'
+
+    calls = []
+    planner = Planner([todo()], [todo('completed')])
+    result = build_graph(Corpus(), GroundedDecisions(), GroundedGenerator(), agent_model=planner).invoke(
+        {'question': 'Find the invoice and when it was paid'},
+    )
+
+    assert calls == checked
+    assert result['answer'] == expected
+    assert result['citations'] == ([{'doc': 'report', 'page': 1}] if 'p. 1' in expected else [])
+
+
 def test_todos_are_required_before_retrieval_and_replace_the_gate():
     planner = Planner(
         [('search_bm25', {'query': 'too early'})],

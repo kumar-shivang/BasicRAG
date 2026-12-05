@@ -9,6 +9,7 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
+from .grounding import NO_ANSWER, PARTIAL_ANSWER, draft_answer
 from .providers import Decision, DecisionModel
 from .sandbox import INLINE_CHARS, ResultSandbox, serialize
 from .store import Corpus, mentioned_documents
@@ -163,11 +164,12 @@ def render_citations(text, passages):
             source = sources.get(marker.strip().upper())
             if source is None:
                 continue
-            doc, page = source['doc'], source.get('page')
-            label = f'{doc}, p. {page}' if page else doc
-            if label not in labels:
-                labels.append(label)
-            used[(doc, page)] = {'doc': doc, 'page': page}
+            doc = source['doc']
+            for page in source.get('pages') or [source.get('page')]:
+                label = f'{doc}, p. {page}' if page else doc
+                if label not in labels:
+                    labels.append(label)
+                used[(doc, page)] = {'doc': doc, 'page': page}
         return '[' + '; '.join(labels) + ']' if labels else '[citation unavailable]'
 
     answer = re.sub(r'\[(E\d+(?:\s*[,;]\s*E\d+)*)\]', replace, text, flags=re.I)
@@ -343,11 +345,11 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
             if s.get('answer'):
                 return {}
             mode = s['decision'].mode
+            verify_claim = getattr(decisions, 'verify_claim', None) if mode != 'direct' else None
             if mode != 'direct' and not s['evidence']:
-                return {'answer': 'Insufficient evidence to answer reliably.'}
+                return {'answer': NO_ANSWER, 'citations': []}
             system = (
-                'Answer the question directly from supplied evidence. Cite each material claim using its '
-                'provided evidence marker, such as [E1]. Place each marker in brackets. '
+                'Answer the question directly from supplied evidence. '
                 'When the question names a source, claims about it must use evidence from that source. '
                 'Distinguish general observations in other documents from observations in the named source. '
                 'Lead with the answer and keep the explanation focused on the question. '
@@ -367,6 +369,17 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                 for number, item in enumerate(s['evidence'], 1)
             ]
             payload = {'mode': mode, 'question': s['question'], 'evidence': passages, 'todos': s['todos']}
+            if verify_claim is not None:
+                claims, complete, trace = draft_answer(generator, payload, system, verify_claim)
+                if claims:
+                    draft = '\n\n'.join(f'{claim} [{markers}]' for claim, markers in claims)
+                    answer, citations = render_citations(draft, passages)
+                    if not complete:
+                        answer += '\n\n' + PARTIAL_ANSWER
+                else:
+                    answer, citations = NO_ANSWER, []
+                return {'answer': answer, 'citations': citations, 'trace': [*s['trace'], *trace]}
+            system += ' Cite each material claim with its evidence marker in brackets, such as [E1].'
             response = generator.invoke([('system', system), ('human', serialize(payload))])
             if isinstance(response.content, str):
                 answer, citations = render_citations(response.content, passages)
