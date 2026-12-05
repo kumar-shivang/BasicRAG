@@ -38,3 +38,21 @@ def test_scoped_retrieval_and_filename_resolution(tmp_path):
     path.write_text('grape invoice XYZ789')
     other.index(path, LocalOCR(), doc='/old/Books/Other.pdf')
     assert c.semantic('grape', document_id='Other.pdf')[0]['text'].endswith('XYZ789')
+
+
+def test_hybrid_first_pass_can_cover_multiple_sources(tmp_path):
+    class Scorer:
+        def score(self, query, texts):
+            return [float('strong' in text.lower()) for text in texts]
+
+    corpus = Corpus(tmp_path/'db.sqlite', Fake(), 'fake', reranker=Scorer())
+    a = tmp_path/'a.txt'
+    a.write_text('Strong evidence about apple. ' * 160)
+    b = tmp_path/'b.txt'
+    b.write_text('A distinct account of apple from another source.')
+    for path in (a, b):
+        corpus.index(path, LocalOCR())
+    regular = corpus.hybrid('apple', k=2)
+    assert {item['doc'] for item in regular} == {str(a)}
+    broad = corpus.hybrid('apple', k=2, diversify=True)
+    assert {item['doc'] for item in broad} == {str(a), str(b)}

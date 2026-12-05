@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -109,7 +110,7 @@ class Corpus:
             self._dense_index = version, rows, matrix
         return self._dense_index[1:]
 
-    def semantic(self, query: str, k=8, *, document_id=None):
+    def semantic(self, query: str, k=8, *, document_id=None, max_per_document=None):
         rows, matrix = self._dense_chunks()
         if not rows or k <= 0:
             return []
@@ -121,11 +122,21 @@ class Corpus:
         if q.shape != (matrix.shape[1],):
             raise ValueError('Vector dimension mismatch')
         scores = matrix @ (q / (np.linalg.norm(q) or 1))
-        order = np.argsort(-scores[positions], kind='stable')[:k]
-        return [dict(rows[position]) for position in positions[order]]
+        ranked = positions[np.argsort(-scores[positions], kind='stable')]
+        if max_per_document is None:
+            return [dict(rows[position]) for position in ranked[:k]]
+        selected, counts = [], Counter()
+        for position in ranked:
+            row = rows[position]
+            if counts[row['doc']] < max_per_document:
+                selected.append(dict(row))
+                counts[row['doc']] += 1
+                if len(selected) >= k:
+                    break
+        return selected
 
-    def hybrid(self, query: str, k=8, *, document_id=None):
+    def hybrid(self, query: str, k=8, *, document_id=None, diversify=False):
         n = max(30, k*3)
         rankings = [self.search(query, n, document_id=document_id),
-                    self.semantic(query, n, document_id=document_id)]
-        return fuse(query, rankings, k, self.reranker)
+                    self.semantic(query, n, document_id=document_id, max_per_document=4 if diversify else None)]
+        return fuse(query, rankings, k, self.reranker, diversify=diversify)

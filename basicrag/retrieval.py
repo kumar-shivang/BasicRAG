@@ -20,7 +20,7 @@ def cosine(q, v):
     if len(q) != len(v): raise ValueError('Vector dimension mismatch')
     return sum(a*b for a,b in zip(q,v))/(math.sqrt(sum(a*a for a in q)*sum(b*b for b in v)) or 1)
 
-def fuse(query, rankings, k, reranker=None):
+def fuse(query, rankings, k, reranker=None, *, diversify=False):
     scores, items = {}, {}
     for ranking in rankings:
         for rank, item in enumerate(ranking, 1):
@@ -32,4 +32,13 @@ def fuse(query, rankings, k, reranker=None):
         if len(values) != len(candidates) or not all(math.isfinite(v) for v in values):
             raise ValueError('Invalid reranker scores')
         candidates = [r for _,r in sorted(zip(values,candidates),key=lambda p:p[0],reverse=True)]
+    if diversify:
+        first_by_document, remaining = {}, []
+        for item in candidates:
+            doc = item['doc']
+            if doc in first_by_document:
+                remaining.append(item)
+            else:
+                first_by_document[doc] = item
+        candidates = [*first_by_document.values(), *remaining]
     return candidates[:k]
