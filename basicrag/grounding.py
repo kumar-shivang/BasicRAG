@@ -13,6 +13,13 @@ from .sandbox import serialize
 NO_ANSWER = 'The retrieved sources do not establish an answer to this question.'
 PARTIAL_ANSWER = 'The retrieved sources do not establish the remaining details.'
 
+YEAR = re.compile(r'\b[12][0-9]{3}\b')
+DATE_QUESTION = re.compile(r'^\s*(?:when\b|(?:in\s+)?(?:what|which)\s+(?:years?|dates?)\b)', re.I)
+DATE_EVENTS = (
+    re.compile(r'\b(?:writ(?:e|es|ing|ten)|wrote|draft(?:ed|ing)?|compos(?:e|ed|ing|ition))\b', re.I),
+    re.compile(r'\b(?:publish(?:ed|ing)?|publication|print(?:ed|ing)?|releas(?:e|ed|ing))\b', re.I),
+)
+
 
 ExcerptID = Annotated[str, StringConstraints(pattern=r'^E[1-9][0-9]*\.[1-9][0-9]*$')]
 
@@ -55,6 +62,24 @@ def index_excerpts(passages):
         if excerpts:
             supplied.append({**metadata, 'excerpts': excerpts})
     return supplied, index
+
+
+def requested_date_is_supported(question, claim, sources):
+    """A printed year cannot establish an unrelated event in a document's history."""
+    years = set(YEAR.findall(claim))
+    if not years or not DATE_QUESTION.search(question):
+        return True
+    events = [event for event in DATE_EVENTS if event.search(question)]
+    if len(events) != 1:
+        return True
+    event = events[0]
+    if not event.search(claim):
+        return False
+    supported_years = {
+        year for source in sources for clause in re.split(r'[.!?;]', source['passage'])
+        if event.search(clause) for year in YEAR.findall(clause)
+    }
+    return years <= supported_years
 
 
 def draft_answer(generator, payload, system, verify_claim):
@@ -114,6 +139,9 @@ def draft_answer(generator, payload, system, verify_claim):
             trace.append('grounding:unknown_excerpt')
             continue
         sources = [index[excerpt_id] for excerpt_id in dict.fromkeys(claim.sources)]
+        if not requested_date_is_supported(payload['question'], claim.text, sources):
+            trace.append('grounding:unlinked_document_date')
+            continue
         if not verify_claim(payload['question'], claim.text, sources):
             trace.append('grounding:unsupported_claim')
             continue

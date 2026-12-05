@@ -8,6 +8,7 @@ pytest.importorskip('langchain_text_splitters')
 from langchain_core.messages import AIMessage, ToolMessage
 
 from basicrag.providers import Decision
+from basicrag.grounding import requested_date_is_supported
 from basicrag.sandbox import INLINE_CHARS, ResultSandbox, serialize
 from basicrag import workflow
 from basicrag.workflow import build_graph
@@ -107,6 +108,17 @@ def test_answer_only_emits_located_and_verified_claims(claims, missing, expected
     assert result['citations'] == ([{'doc': 'report', 'page': 1}] if 'p. 1' in expected else [])
     if 'p. 1' in expected:
         assert result['verified_claims'][0]['sources'][0]['quote'] == 'Invoice A'
+
+
+@pytest.mark.parametrize('claim, passage, supported', [
+    ('The book was written from 1864 to 1869.', 'WAR AND PEACE 1864-1869. Parts IX, X and XI.', False),
+    ('The book was published from 1864 to 1869.', 'The book was written from 1864 to 1869.', False),
+    ('The book was written from 1864 to 1869.', 'Tolstoy wrote the book between 1864 and 1869.', True),
+    ('The book was written from 1864 to 1869.', 'The book was written in 1864. The edition dates from 1869.', False),
+])
+def test_document_dates_must_describe_the_requested_event(claim, passage, supported):
+    question = "In which years was 'War and Peace' written?"
+    assert requested_date_is_supported(question, claim, [{'passage': passage}]) is supported
 
 
 def test_todos_are_required_before_retrieval_and_replace_the_gate():
