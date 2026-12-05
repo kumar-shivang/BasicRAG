@@ -294,9 +294,10 @@ def answer_payload(question, mode, evidence, todos, outline=None, recorded_facts
 
 def generate_grounded(generator, payload, verify_claim, verify_excerpt=None):
     claims, complete, gaps, trace = draft_answer(generator, payload, ANSWER_SYSTEM, verify_claim, verify_excerpt)
-    if verify_excerpt and any(section['id'] == 'comparison' for section in payload.get('outline', [])) and (
-        not complete or not any(claim.get('section') == 'comparison' for claim in claims)
-    ):
+    comparison = any(section['id'] == 'comparison' for section in payload.get('outline', []))
+    if comparison and not any(claim.get('section') == 'comparison' for claim in claims):
+        complete = False
+    if verify_excerpt and comparison and not complete:
         recovered, covered, missing, details = recover_comparison(generator, payload, verify_claim, verify_excerpt)
         if recovered:
             known = {claim['text'] for claim in claims}

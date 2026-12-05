@@ -43,7 +43,7 @@ class SourcePick(BaseModel):
 
 
 def source_text(item):
-    if item.get('tool') == 'query_table':
+    if item.get('tool') == 'query_table' and 'text' not in item:
         fields = ('columns', 'rows', 'unit', 'scope', 'warnings', 'validation_status')
         return serialize({field: item[field] for field in fields if field in item})
     return item.get('text', '')
@@ -256,8 +256,10 @@ def recover_comparison(generator, payload, verify_claim, verify_excerpt):
         item = index.get(pick.excerpt)
         if not item or item['doc'] != document or not pick.quote:
             continue
-        source = exact_source_quote(pick.quote, item, item['quote'])
-        if not source:
+        if not exact_source_quote(pick.quote, item, item['quote']):
+            continue
+        source = exact_source_quote(pick.quote, item, item['passage'])
+        if source is None:
             continue
         trace.append('grounding:comparison_quote_found')
         if not verify_excerpt(payload['question'], source):
