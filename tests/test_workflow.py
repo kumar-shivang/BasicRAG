@@ -345,6 +345,41 @@ def test_named_source_gets_scoped_search_and_canonical_citation():
     assert 'E999' not in result['answer']
 
 
+def test_retrieval_workers_use_isolated_queries_under_the_existing_scope_budget():
+    class ScopedCorpus(Corpus):
+        def __init__(self):
+            self.searches = []
+
+        def catalog(self):
+            return ['first manual.pdf', 'second manual.pdf']
+
+        def hybrid(self, query, k=8, *, document_id=None, diversify=False):
+            self.searches.append((query, document_id))
+            return [{'doc': document_id or 'first manual.pdf', 'page': 1, 'text': 'Stored policy.'}]
+
+    class ScopedPlanner(Planner):
+        def bind_tools(self, tools):
+            if {tool.name for tool in tools} == {'search_scope'}:
+                return worker
+            return super().bind_tools(tools)
+
+    worker = Planner([('search_scope', {'query': 'backup schedule'})],
+                     [('search_scope', {'query': 'retention policy'})])
+    question = 'Compare first manual with second manual'
+    for enabled in (False, True):
+        corpus = ScopedCorpus()
+        result = build_graph(corpus, Decisions(), Generator(), max_rounds=1,
+                             agent_model=ScopedPlanner([], []), retrieval_workers=enabled).invoke({'question': question})
+        assert result['calls'] == 3
+        assert corpus.searches == [
+            ('backup schedule' if enabled else question, 'first manual.pdf'),
+            ('retention policy' if enabled else question, 'second manual.pdf'),
+            (question, None),
+        ]
+    assert len(worker.observed) == 2
+    assert 'backup schedule' not in worker.observed[1][-1][1]
+
+
 def test_todo_tool_normalizes_serialized_items_and_empty_slots():
     from basicrag.workflow import write_todos
 

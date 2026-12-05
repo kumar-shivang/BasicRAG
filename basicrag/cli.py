@@ -15,6 +15,8 @@ def main():
     idx=sub.add_parser('index'); idx.add_argument('paths',nargs='+',type=Path); idx.add_argument('--skip-tables',action='store_true'); idx.add_argument('--table-device',choices=['cpu','cuda'],default='cuda')
     idx.add_argument('--skip-captions',action='store_true')
     ask=sub.add_parser('ask'); ask.add_argument('question'); ask.add_argument('--decision-device',choices=['cpu','cuda'],default='cuda')
+    ask.add_argument('--retrieval-workers', action='store_true',
+                     help='Use independent agents for initial searches across named documents')
     sub.add_parser('prepare',help='Download artifacts on an internet-connected machine')
     check=sub.add_parser('doctor',help='Check offline artifacts and dependencies')
     check.add_argument('--offline',action='store_true')
@@ -75,7 +77,8 @@ def main():
                 from .workflow import build_graph
                 with generation_session(manager) as model:
                     result=build_graph(corpus,D1DecisionModel(root/'decision',device=args.decision_device,manager=manager),model,tables=tables,agent_model=model,
-                                       max_evidence_chars=16000,max_scan_chars=16000,max_rounds=4,max_calls=12).invoke({'question':args.question},config={'recursion_limit':64})
+                                       max_evidence_chars=16000,max_scan_chars=16000,max_rounds=4,max_calls=12,
+                                       retrieval_workers=args.retrieval_workers).invoke({'question':args.question},config={'recursion_limit':64})
                     print(result['answer']); print(json.dumps(result['trace']))
         finally:
             corpus.db.close()

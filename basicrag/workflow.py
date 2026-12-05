@@ -278,7 +278,8 @@ def generate_grounded(generator, payload, verify_claim):
 
 def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=6,
                 max_scan_chars=100_000, tables=None, agent_model=None,
-                max_calls=24, max_evidence_chars=100_000, max_history_chars=48000):
+                max_calls=24, max_evidence_chars=100_000, max_history_chars=48000,
+                retrieval_workers=False):
     if min(max_rounds, max_calls, max_evidence_chars, max_scan_chars, max_history_chars) < 1:
         raise ValueError('Budgets must be positive')
 
@@ -298,6 +299,26 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
         tools.update(write_todos=write_todos, read_result=read_result)
         planner = agent_model or generator
         agent = planner.bind_tools(list(tools.values()))
+
+        @tool
+        def search_scope(query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]) -> str:
+            """Search the assigned document using one focused query."""
+            return query
+
+        worker = planner.bind_tools([search_scope]) if retrieval_workers else None
+
+        def worker_query(question, query, document):
+            response = worker.invoke([
+                ('system', 'You are a retrieval worker responsible for one assigned document only. '
+                           'Call search_scope once. Use names and distinctive phrases related to the '
+                           'part of the question this document can answer. Do not draft an answer.'),
+                ('human', serialize({'question': question, 'task': query, 'document': Path(document).name})),
+            ])
+            if len(response.tool_calls) == 1:
+                call = response.tool_calls[0]
+                if call['name'].strip() == 'search_scope':
+                    return search_scope.invoke(call['args'])
+            return query
 
         def route(s):
             documents = corpus.catalog()
@@ -414,7 +435,14 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
         def seed(s):
             evidence, trace, previews = s['evidence'], list(s['trace']), []
             jobs = seed_jobs(s)
+            delegate = worker is not None and len({doc for _, doc, _, _ in jobs if doc}) > 1
             for query, document, diverse, limit in jobs:
+                if delegate and document:
+                    try:
+                        query = worker_query(s['question'], query, document)
+                        trace.append('seed:retrieval_worker')
+                    except (RuntimeError, ValueError):
+                        trace.append('seed:retrieval_worker_fallback')
                 options = {'document_id': document} if document else {}
                 if diverse:
                     options['diversify'] = True
