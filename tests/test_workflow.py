@@ -195,3 +195,41 @@ def test_planner_tool_names_can_have_leading_whitespace():
     )
     assert result['todos'][0]['status'] == 'completed'
     assert 'search_bm25' in result['trace']
+
+
+def test_named_source_gets_scoped_search_and_canonical_citation():
+    class NamedCorpus(Corpus):
+        def catalog(self):
+            return ['/index/scanned lab notebook.pdf', '/index/handbook.pdf']
+
+        def hybrid(self, query, k=8, *, document_id=None, diversify=False):
+            if document_id == '/index/scanned lab notebook.pdf':
+                return [{'doc': document_id, 'page': 9, 'text': 'The notebook records fitness measurements.'}]
+            return [{'doc': '/index/handbook.pdf', 'page': 72, 'text': 'General laboratory practices.'}]
+
+    class CitingGenerator(Generator):
+        def invoke(self, messages):
+            super().invoke(messages)
+            return AIMessage(content='It records fitness measurements [E1]. [E999]')
+
+    planner = Planner([todo()], [], [])
+    generator = CitingGenerator()
+    result = build_graph(NamedCorpus(), Decisions(), generator, max_rounds=2, agent_model=planner).invoke(
+        {'question': 'What measurements are recorded in the lab notebook?'},
+    )
+    first = generator.input['evidence'][0]
+    assert first['doc'] == 'scanned lab notebook.pdf' and first['page'] == 9
+    assert 'scanned lab notebook.pdf, p. 9' in result['answer']
+    assert 'E999' not in result['answer']
+
+
+def test_todo_tool_normalizes_serialized_items_and_empty_slots():
+    from basicrag.workflow import write_todos
+
+    items = json.dumps([
+        {'task': 'Find the main fact', 'query': ''},
+        {'task': ' ', 'query': ''},
+    ])
+    assert write_todos.invoke({'items': items}) == {
+        'items': [{'task': 'Find the main fact', 'status': 'pending'}],
+    }

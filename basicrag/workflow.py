@@ -1,4 +1,6 @@
 """Bounded tool-calling agent with a per-query plan and result sandbox."""
+import json
+import re
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal, TypedDict
 from pathlib import Path
@@ -6,10 +8,10 @@ from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
 from .providers import Decision, DecisionModel
 from .sandbox import INLINE_CHARS, ResultSandbox, serialize
-from .store import Corpus
+from .store import Corpus, mentioned_documents
 from .tables.query import TableQuery, execute
 
 
@@ -25,6 +27,7 @@ class State(TypedDict, total=False):
     trace: list[str]
     stopped: bool
     seeded: bool
+    citations: list[dict]
 
 
 class Todo(BaseModel):
@@ -33,8 +36,24 @@ class Todo(BaseModel):
     status: Literal['pending', 'completed', 'blocked'] = 'pending'
 
 
+def normalize_todo_items(items):
+    if isinstance(items, str):
+        items = json.loads(items)
+    if not isinstance(items, list):
+        return items
+    normalized = []
+    for item in items:
+        if isinstance(item, dict):
+            if isinstance(item.get('task'), str) and not item['task'].strip():
+                continue
+            if isinstance(item.get('query'), str) and not item['query'].strip():
+                item = {**item, 'query': None}
+        normalized.append(item)
+    return normalized
+
+
 @tool
-def write_todos(items: Annotated[list[Todo], Field(min_length=1, max_length=6)]) -> dict:
+def write_todos(items: Annotated[list[Todo], Field(min_length=1, max_length=6), BeforeValidator(normalize_todo_items)]) -> dict:
     """Replace the current todo list with one item per fact or dependency.
 
     Start with pending items and give each an independent, focused search query.
@@ -134,6 +153,27 @@ def passage_preview(result, count):
     ]
 
 
+def render_citations(text, passages):
+    sources = {item['source_marker']: item for item in passages if 'source_marker' in item}
+    used = {}
+
+    def replace(match):
+        labels = []
+        for marker in re.split(r'[,;]\s*', match[1]):
+            source = sources.get(marker.strip().upper())
+            if source is None:
+                continue
+            doc, page = source['doc'], source.get('page')
+            label = f'{doc}, p. {page}' if page else doc
+            if label not in labels:
+                labels.append(label)
+            used[(doc, page)] = {'doc': doc, 'page': page}
+        return '[' + '; '.join(labels) + ']' if labels else '[citation unavailable]'
+
+    answer = re.sub(r'\[(E\d+(?:\s*[,;]\s*E\d+)*)\]', replace, text, flags=re.I)
+    return answer, list(used.values())
+
+
 def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=6,
                 max_scan_chars=100_000, tables=None, agent_model=None,
                 max_calls=24, max_evidence_chars=100_000, max_history_chars=48000):
@@ -159,7 +199,13 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
         agent = planner.bind_tools(list(tools.values()))
 
         def route(s):
-            decision = decisions.route(s['question'], corpus.catalog())
+            documents = corpus.catalog()
+            decision = decisions.route(s['question'], documents)
+            scopes = mentioned_documents(s['question'], documents)
+            if scopes:
+                decision = decision.model_copy(update={
+                    'document_ids': list(dict.fromkeys([*decision.document_ids, *scopes])),
+                })
             if decision.confidence < .6 and decision.mode in ('exact', 'semantic', 'direct'):
                 decision = decision.model_copy(update={'mode': 'multihop'})
             prompt = (
@@ -248,13 +294,19 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
             queries = list(dict.fromkeys([question, *(query for group in topics for query in group)]))[:4]
             evidence, trace, previews = s['evidence'], list(s['trace']), []
             spread = s['decision'].mode in ('compare', 'multihop', 'mixed') and len(s['decision'].document_ids) != 1
-            for index, query in enumerate(queries):
+            scopes = s['decision'].document_ids[:3]
+            scoped_queries = [(question, doc, False, 2) for doc in scopes]
+            general_queries = [(query, None, index == 0 and spread, 3) for index, query in enumerate(queries)]
+            for query, document, diverse, limit in scoped_queries + general_queries:
+                options = {'document_id': document} if document else {}
+                if diverse:
+                    options['diversify'] = True
                 try:
-                    hits = corpus.hybrid(query, k=3, diversify=True) if index == 0 and spread else corpus.hybrid(query, k=3)
+                    hits = corpus.hybrid(query, k=limit, **options)
                 except (RuntimeError, ValueError) as exc:
                     trace.append(f'seed:lexical_fallback:{type(exc).__name__}')
-                    hits = corpus.search(query, k=3)
-                passages = passage_preview(hits, 3)
+                    hits = corpus.search(query, k=limit, document_id=document) if document else corpus.search(query, k=limit)
+                passages = passage_preview(hits, limit)
                 evidence = collect_evidence(evidence, passages, 'initial_search', max_evidence_chars)
                 previews.extend(
                     {'doc': hit['doc'], 'page': hit.get('page'), 'excerpt': hit['text'][:350]}
@@ -294,8 +346,10 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
             if mode != 'direct' and not s['evidence']:
                 return {'answer': 'Insufficient evidence to answer reliably.'}
             system = (
-                'Answer the question directly from supplied evidence. Cite the exact source filename and PDF page '
-                'for each material claim. Use the supplied source labels and avoid invented links. '
+                'Answer the question directly from supplied evidence. Cite each material claim using its '
+                'provided evidence marker, such as [E1]. Place each marker in brackets. '
+                'When the question names a source, claims about it must use evidence from that source. '
+                'Distinguish general observations in other documents from observations in the named source. '
                 'Lead with the answer and keep the explanation focused on the question. '
                 'When asked to compare, contrast, or connect subjects, combine their independently '
                 'supported facts. Label the resulting comparison or inference as your synthesis. '
@@ -309,11 +363,14 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                 'Direct mode is for greetings and capabilities.'
             )
             passages = [
-                {**item, 'doc': Path(item['doc']).name} if item.get('doc') else item
-                for item in s['evidence']
+                {**item, 'doc': Path(item['doc']).name, 'source_marker': f'E{number}'} if item.get('doc') else item
+                for number, item in enumerate(s['evidence'], 1)
             ]
             payload = {'mode': mode, 'question': s['question'], 'evidence': passages, 'todos': s['todos']}
             response = generator.invoke([('system', system), ('human', serialize(payload))])
+            if isinstance(response.content, str):
+                answer, citations = render_citations(response.content, passages)
+                return {'answer': answer, 'citations': citations}
             return {'answer': response.content}
 
         def after_plan(s):
