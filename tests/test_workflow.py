@@ -404,6 +404,54 @@ def test_verified_runtime_reduction_answers_one_efficiency_dimension(monkeypatch
                                         {'doc': 'alpha', 'subject': 'Alpha', 'passage': fact}) == 'supported'
 
 
+@pytest.mark.parametrize('source_supported, aspect_answers, expected', [
+    (True, True, 'supported'),
+    (True, False, 'irrelevant'),
+    (False, True, 'unsupported'),
+])
+def test_comparison_rechecks_source_supported_fact_against_a_narrow_aspect(
+    monkeypatch, source_supported, aspect_answers, expected,
+):
+    model = D1DecisionModel('unused')
+    calls = []
+    fact = 'The service converts experiment metadata from tabular records to a named format.'
+
+    def choose(state, name, instructions, criteria):
+        calls.append((name, state))
+        return {
+            'comparison_fact_support': ('supported' if source_supported else 'unsupported', .9),
+            'comparison_fact_relevance': ('irrelevant', .8),
+            'comparison_fact_aspect': ('answers' if aspect_answers else 'does_not_answer', .9),
+        }[name]
+
+    monkeypatch.setattr(model, '_choose', choose)
+    result = model.verify_comparison_fact(
+        'How is data structured in healthcare systems?', fact,
+        {'doc': 'study.pdf', 'subject': 'healthcare systems', 'passage': fact},
+    )
+    assert result == expected
+    assert [name for name, _ in calls] == (
+        ['comparison_fact_support', 'comparison_fact_relevance', 'comparison_fact_aspect']
+        if source_supported else ['comparison_fact_support']
+    )
+    if source_supported:
+        assert 'format' in calls[-1][1]['aspect_question']
+        assert calls[-1][1]['verified_fact'] == fact
+
+
+def test_avoiding_an_input_answers_data_efficiency_only_for_the_named_subject(monkeypatch):
+    model = D1DecisionModel('unused')
+    monkeypatch.setattr(model, '_choose', lambda state, name, *args: {
+        'comparison_fact_support': ('supported', .9),
+        'comparison_fact_relevance': ('irrelevant', .9),
+    }[name])
+    question = 'How does Alpha handle data and compute efficiency?'
+    source = {'doc': 'comparison.pdf', 'subject': 'Alpha', 'passage': 'Alpha does not require matched controls.'}
+    assert model.verify_comparison_fact(question, 'Alpha does not require matched controls.', source) == 'supported'
+    source['passage'] = 'Beta does not require matched controls.'
+    assert model.verify_comparison_fact(question, source['passage'], source) == 'irrelevant'
+
+
 @pytest.mark.parametrize('claim, passage, supported', [
     ('The book was written from 1864 to 1869.', 'WAR AND PEACE 1864-1869. Parts IX, X and XI.', False),
     ('The book was published from 1864 to 1869.', 'The book was written from 1864 to 1869.', False),
