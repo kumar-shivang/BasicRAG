@@ -25,6 +25,21 @@ def test_low_confidence_gate(tmp_path):
     assert not D1DecisionModel(tmp_path,model=FakeD1('sufficient',.6)).assess('Revenue?','Data').sufficient
     assert D1DecisionModel(tmp_path,model=FakeD1('sufficient',.95)).assess('Revenue?','Data').sufficient
 
+@pytest.mark.parametrize('decisions, expected', [
+    ([('supported', .91)], True),
+    ([('unsupported', .8)], False),
+    ([('supported', .56), ('entailed', .65), ('no', .81)], True),
+    ([('supported', .69), ('unproven', .64)], False),
+    ([('supported', .7), ('entailed', .73), ('yes', .66)], False),
+])
+def test_borderline_claim_requires_corroboration(tmp_path, monkeypatch, decisions, expected):
+    decision = D1DecisionModel(tmp_path)
+    choices = iter(decisions)
+    monkeypatch.setattr(decision, '_choose', lambda *args: next(choices))
+    sources = [{'doc': 'report.pdf', 'quote': 'Title page', 'passage': 'Title page'}]
+    assert decision.verify_claim('Who wrote it?', 'A wrote it.', sources) is expected
+    assert next(choices, None) is None
+
 def test_summary_without_resolved_scope(tmp_path):
     assert D1DecisionModel(tmp_path,model=FakeD1('summary',.9)).route('Summarize report', ['a.pdf','b.pdf']).mode=='multihop'
 
