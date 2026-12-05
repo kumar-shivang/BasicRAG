@@ -268,7 +268,8 @@ def test_incomplete_comparison_recovers_each_source_before_drafting_a_contrast()
     assert result['trace'].count('grounding:comparison_quote_verified') == 2
 
 
-def test_comparison_searches_and_verifies_each_side_separately():
+@pytest.mark.parametrize('recover_beta', [False, True])
+def test_comparison_searches_and_verifies_each_side_separately(recover_beta):
     searches, checks = [], []
 
     class PairCorpus(Corpus):
@@ -279,6 +280,11 @@ def test_comparison_searches_and_verifies_each_side_separately():
             searches.append((query, document_id))
             if query == 'Alpha disk storage' and document_id == 'alpha.pdf':
                 return [{'doc': 'alpha.pdf', 'page': 5, 'text': 'Alpha saves disk space.'}]
+            if query == 'Beta processing' and recover_beta:
+                return [
+                    {'doc': 'beta.pdf', 'page': 2, 'text': 'Beta only appears in the index.'},
+                    {'doc': 'beta.pdf', 'page': 3, 'text': 'Beta processes independent tasks in parallel.'},
+                ]
             return [{'doc': 'beta.pdf', 'page': 2, 'text': 'Beta only appears in the index.'}]
 
     class GroundedGenerator:
@@ -301,8 +307,8 @@ def test_comparison_searches_and_verifies_each_side_separately():
             return False
 
         def verify_excerpt(self, question, source):
-            checks.append((question, source['doc']))
-            return question == 'What do the sources establish about Alpha in relation to Alpha disk storage?' and source['page'] == 5
+            checks.append((question, source['doc'], source['page']))
+            return source['page'] in (3, 5)
 
     graph = build_graph(PairCorpus(), GroundedDecisions(), GroundedGenerator(), max_rounds=1,
                         agent_model=Planner([], []))
@@ -310,10 +316,18 @@ def test_comparison_searches_and_verifies_each_side_separately():
 
     assert ('Alpha disk storage', 'alpha.pdf') in searches
     assert ('Beta processing', 'beta.pdf') in searches
-    assert checks == [('What do the sources establish about Alpha in relation to Alpha disk storage?', 'alpha.pdf'),
-                      ('How does Beta improve efficiency?', 'beta.pdf')]
+    expected = [
+        ('What do the sources establish about Alpha in relation to Alpha disk storage?', 'alpha.pdf', 5),
+        ('How does Beta improve efficiency?', 'beta.pdf', 2),
+    ]
+    if recover_beta:
+        expected.append(('How does Beta improve efficiency?', 'beta.pdf', 3))
+        assert '“Beta processes independent tasks in parallel.” [beta.pdf, p. 3]' in result['answer']
+        assert 'grounding:comparison_retry' in result['trace']
+    else:
+        assert 'do not establish the requested details for “Beta”' in result['answer']
+    assert checks == expected
     assert '“Alpha saves disk space.” [alpha.pdf, p. 5]' in result['answer']
-    assert 'do not establish the requested details for “Beta”' in result['answer']
     assert 'appears in the index' not in result['answer']
 
 
