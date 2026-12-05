@@ -205,11 +205,33 @@ def test_large_result_can_be_read_after_an_invalid_file_request():
                 for message in planner.observed[-1] if isinstance(message, ToolMessage)}
     assert messages['2-0']['file_id'] == 'result-1'
     assert messages['2-0']['line_count'] == 10
+    assert messages['2-0']['excerpts'][0]['page'] == 1
     assert 'error' in messages['3-0']
     assert messages['4-0']['items'][0]['page'] == 10
     assert generator.input['evidence'][0]['page'] == 10
     assert generator.input['todos'][0]['status'] == 'blocked'
     assert 'Invoice A' in result['answer']
+
+
+def test_page_spill_returns_the_relevant_excerpt_without_requiring_a_second_read():
+    class LongPage(Corpus):
+        def read(self, doc, page):
+            padding = 'irrelevant text ' * 400
+            return [{'doc': doc, 'page': page, 'text': padding + 'The invoice was settled Monday.'}]
+
+    planner = Planner([todo()], [('read_page', {'document_id': 'report', 'page': 8})], [todo('completed')])
+    generator = Generator()
+    build_graph(LongPage(), Decisions(), generator, agent_model=planner).invoke(
+        {'question': 'When was the invoice settled?'},
+    )
+    message = next(m for m in planner.observed[-1] if isinstance(m, ToolMessage) and m.name == 'read_page')
+    result = json.loads(message.content)
+    assert result['file_id'] == 'result-1'
+    assert result['excerpts'][0]['page'] == 8
+    assert result['excerpts'][0]['start_line'] > 1
+    assert 'The invoice was settled Monday.' in result['excerpts'][0]['text']
+    assert len(message.content) <= INLINE_CHARS
+    assert any('The invoice was settled Monday.' in item['text'] for item in generator.input['evidence'])
 
 
 def test_result_file_pages_are_bounded_and_preserve_large_json(tmp_path):

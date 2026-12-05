@@ -32,7 +32,8 @@ def result_lines(result):
         while offset < len(text):
             length = min(len(text) - offset, LINE_CHARS)
             while True:
-                line = serialize({**metadata, 'text': text[offset:offset + length]})
+                position = {'start': metadata.get('start', 0) + offset} if 'doc' in metadata else {}
+                line = serialize({**metadata, **position, 'text': text[offset:offset + length]})
                 if len(line) <= LINE_CHARS:
                     break
                 length //= 2
@@ -45,24 +46,39 @@ class ResultSandbox:
         self.directory = Path(directory)
         self.files = {}
 
-    def save(self, tool, result):
+    def save(self, tool, result, excerpts=()):
         file_id = f'result-{len(self.files) + 1}'
         line_count = 0
         sources = []
+        excerpts = [dict(passage) for passage in excerpts]
         staged = self.directory / f'{file_id}.tmp'
         with staged.open('w', encoding='utf-8') as file:
             for line_count, line in enumerate(result_lines(result), 1):
                 file.write(line + '\n')
-                if line_count <= 8:
+                if line_count <= 8 or any('start_line' not in passage for passage in excerpts):
                     item = json.loads(line)
                     if isinstance(item, dict) and 'doc' in item:
-                        sources.append({'line': line_count, 'doc': str(item['doc'])[-240:], 'page': item.get('page')})
+                        if line_count <= 8:
+                            sources.append({'line': line_count, 'doc': str(item['doc'])[-240:], 'page': item.get('page')})
+                        for passage in excerpts:
+                            start = item.get('start', 0)
+                            if ('start_line' not in passage and item.get('id') == passage.get('id')
+                                    and item['doc'] == passage['doc'] and item.get('page') == passage.get('page')
+                                    and start <= passage.get('start', 0) < start + len(item.get('text', ''))):
+                                passage['start_line'] = line_count
         staged.replace(self.directory / file_id)
         self.files[file_id] = (tool, line_count)
-        return {
+        ref = {
             'file_id': file_id, 'source_tool': tool, 'line_count': line_count,
             'source_preview': sources,
         }
+        if excerpts:
+            ref['excerpts'] = []
+            for passage in excerpts:
+                excerpt = {key: passage[key] for key in ('doc', 'page', 'start_line', 'text') if key in passage}
+                if len(serialize({**ref, 'excerpts': [*ref['excerpts'], excerpt]})) <= INLINE_CHARS:
+                    ref['excerpts'].append(excerpt)
+        return ref
 
     def read(self, file_id, start_line=1, line_count=3):
         # The ID must have been minted by this sandbox. It is never a user-supplied path.
