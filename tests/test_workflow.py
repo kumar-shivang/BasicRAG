@@ -227,6 +227,45 @@ def test_a_quotation_cannot_bypass_the_writing_date_guard():
     assert result['verified_claims'] == []
 
 
+def test_incomplete_comparison_recovers_each_source_before_drafting_a_contrast():
+    class PairCorpus(Corpus):
+        def search(self, query):
+            return [{'id': 'a', 'doc': 'alpha.pdf', 'page': 1, 'text': 'Alpha saves disk space.'}]
+
+        def semantic(self, query):
+            return [{'id': 'b', 'doc': 'beta.pdf', 'page': 2, 'text': 'Beta reduces processing time.'}]
+
+    class GroundedGenerator:
+        def invoke(self, messages, *, format):
+            payload = json.loads(messages[-1][1])
+            if 'excerpt' in format['properties']:
+                snippet = payload['evidence'][0]['excerpts']
+                return AIMessage(content=json.dumps({
+                    'excerpt': next(iter(snippet)), 'quote': next(iter(snippet.values())),
+                }))
+            if payload['verified_facts']:
+                assert set(payload['verified_facts']) == {'“Alpha saves disk space.”', '“Beta reduces processing time.”'}
+                return AIMessage(content=json.dumps({'claims': [
+                    {'text': 'Alpha saves space while Beta saves time.', 'sources': ['E1.1', 'E2.1'],
+                     'section': 'comparison'},
+                ], 'complete': True, 'missing': []}))
+            return AIMessage(content='{"claims":[],"complete":false,"missing":[]}')
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            return {source['doc'] for source in sources} == {'alpha.pdf', 'beta.pdf'}
+
+        def verify_excerpt(self, question, source):
+            return source['quote'].startswith(('Alpha saves', 'Beta reduces'))
+
+    planner = Planner([], [])
+    result = build_graph(PairCorpus(), GroundedDecisions(), GroundedGenerator(), max_rounds=1,
+                         agent_model=planner).invoke({'question': 'Compare Alpha and Beta'})
+    assert 'Alpha saves space while Beta saves time.' in result['answer']
+    assert result['answer'].count('p. 1') == result['answer'].count('p. 2') == 2
+    assert result['trace'].count('grounding:comparison_quote_verified') == 2
+
+
 @pytest.mark.parametrize('claim, passage, supported', [
     ('The book was written from 1864 to 1869.', 'WAR AND PEACE 1864-1869. Parts IX, X and XI.', False),
     ('The book was published from 1864 to 1869.', 'The book was written from 1864 to 1869.', False),

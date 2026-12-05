@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
 from .grounding import (NO_ANSWER, PARTIAL_ANSWER, draft_answer, exact_source_quote,
-                        normalized_text, requested_date_is_supported, source_text)
+                        normalized_text, recover_comparison, requested_date_is_supported, source_text)
 from .providers import Decision, DecisionModel
 from .sandbox import INLINE_CHARS, ResultSandbox, serialize
 from .store import COMMON_QUERY_WORDS, Corpus, mentioned_documents
@@ -254,7 +254,7 @@ def render_citations(text, passages):
 
 
 def answer_outline(question, mode):
-    if mode == 'compare' or re.search(r'\b(compare|contrast|versus|differ)\b', question, re.I):
+    if mode == 'compare' or re.search(r'\b(compare|contrast|versus|differ(?:ently|ent|ences?)?)\b', question, re.I):
         return [
             {'id': 'evidence', 'title': 'Evidence by subject', 'goal': 'Give each requested side its own source-backed facts.'},
             {'id': 'comparison', 'title': 'Comparison', 'goal': 'State the requested similarity or difference supported by those facts.'},
@@ -294,6 +294,16 @@ def answer_payload(question, mode, evidence, todos, outline=None, recorded_facts
 
 def generate_grounded(generator, payload, verify_claim, verify_excerpt=None):
     claims, complete, gaps, trace = draft_answer(generator, payload, ANSWER_SYSTEM, verify_claim, verify_excerpt)
+    if verify_excerpt and any(section['id'] == 'comparison' for section in payload.get('outline', [])) and (
+        not complete or not any(claim.get('section') == 'comparison' for claim in claims)
+    ):
+        recovered, covered, missing, details = recover_comparison(generator, payload, verify_claim, verify_excerpt)
+        if recovered:
+            known = {claim['text'] for claim in claims}
+            claims.extend(claim for claim in recovered if claim['text'] not in known)
+            complete = covered or complete
+            gaps = [] if complete else missing or gaps
+        trace.extend(details)
     if not claims:
         answer = ('I could not verify an answer against the retrieved sources.'
                   if 'grounding:invalid_draft' in trace else NO_ANSWER)
