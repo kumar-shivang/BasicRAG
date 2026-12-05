@@ -286,8 +286,20 @@ def plan_comparison(generator, question, documents):
         other_subject = sides[1 - len(focused)].subject
         query = re.sub(r'(?<!\w)' + re.escape(other_subject) + r'(?!\w)', '', query, flags=re.I)
         query = normalized_text(query) or side.subject
+        if explicit and focused:
+            # The first clause can name the kind of data that the second calls just "data".
+            # Carry the topic across without searching for the other side's setting.
+            topic = re.split(r'\s+(?:in|within|by|at)\s+', sides[0].subject, maxsplit=1, flags=re.I)[0]
+            if topic != sides[0].subject:
+                query = f'{topic} {query}'
         side = side.model_copy(update={'query': query})
-        if subject not in request or other in request:
+        if explicit:
+            side = side.model_copy(update={
+                'question': f'What do the sources show about how {side.subject}?',
+            })
+        elif subject not in request or other in request or re.search(
+                r'\b(?:compare|compared|compar(?:ing|ison)|versus|different(?:ly)?)\b', side.question, re.I,
+        ):
             side = side.model_copy(update={
                 'question': f'What do the sources establish about {side.subject} in relation to {query}?',
             })

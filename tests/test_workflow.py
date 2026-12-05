@@ -313,7 +313,7 @@ def test_comparison_searches_and_verifies_each_side_separately():
     assert checks == [('What do the sources establish about Alpha in relation to Alpha disk storage?', 'alpha.pdf'),
                       ('How does Beta improve efficiency?', 'beta.pdf')]
     assert '“Alpha saves disk space.” [alpha.pdf, p. 5]' in result['answer']
-    assert 'do not establish “Beta”' in result['answer']
+    assert 'do not establish the requested details for “Beta”' in result['answer']
     assert 'appears in the index' not in result['answer']
 
 

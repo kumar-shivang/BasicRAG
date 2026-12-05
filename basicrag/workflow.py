@@ -331,7 +331,10 @@ def generate_grounded(generator, payload, verify_claim, verify_excerpt=None, *, 
     answer, citations = render_citations('\n\n'.join(paragraphs), payload['evidence'])
     if gaps:
         labels = ', '.join(f'“{phrase}”' for phrase in gaps)
-        answer += f'\n\nThe retrieved sources do not establish {labels}.'
+        if comparison_sides:
+            answer += f'\n\nThe retrieved sources do not establish the requested details for {labels}.'
+        else:
+            answer += f'\n\nThe retrieved sources do not establish {labels}.'
     elif not complete:
         answer += '\n\n' + PARTIAL_ANSWER
     return {'answer': answer, 'citations': citations, 'verified_claims': claims,
