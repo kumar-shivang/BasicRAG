@@ -8,7 +8,7 @@ pytest.importorskip('langchain_text_splitters')
 from langchain_core.messages import AIMessage, ToolMessage
 
 from basicrag.providers import Decision
-from basicrag.grounding import ComparisonSide, requested_date_is_supported
+from basicrag.grounding import ComparisonSide, comparison_window, requested_date_is_supported
 from basicrag.sandbox import INLINE_CHARS, ResultSandbox, serialize
 from basicrag import workflow
 from basicrag.workflow import build_graph
@@ -383,6 +383,15 @@ def test_comparison_answer_uses_verified_facts_from_multiple_windows(beta_suppor
     else:
         assert 'requested details for “Beta”' in result['answer']
         assert 'Beta caches every result' not in result['answer']
+
+
+def test_comparison_window_prioritizes_mechanism_and_effect_over_introduction():
+    text = ('Alpha is a tool. The first version was published in May. '
+            'This chapter covers the project history. '
+            'Independent jobs run in parallel. This reduces runtime and resource use.')
+    window = comparison_window(text, 'How does Alpha improve data efficiency?')
+    assert 'Independent jobs run in parallel. This reduces runtime' in window
+    assert 'published in May' not in window
 
 
 @pytest.mark.parametrize('claim, passage, supported', [

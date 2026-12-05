@@ -108,8 +108,20 @@ class D1DecisionModel:
             {'supported': 'Every detail follows directly from the readable source window.',
              'unsupported': 'A detail, scope or relationship is missing, uncertain or misattributed.'},
         )
-        if choice != 'supported' or confidence < self.threshold:
+        if choice != 'supported' or confidence < .65:
             return 'unsupported'
+        if confidence < self.threshold:
+            check, confidence = self._choose(
+                {'statement': fact, 'passage': source['passage'], 'source': source['doc']},
+                'comparison_fact_independent_support',
+                'Check whether the passage states this precise fact. Reject it if an entity, '
+                'effect, numerical detail, or qualifier would need to be guessed. '
+                'Unreadable fragments or isolated data points do not establish a practice.',
+                {'explicit': 'The passage explicitly establishes the statement as worded.',
+                 'unproven': 'The statement is missing, illegible, or stronger than the passage.'},
+            )
+            if check != 'explicit' or confidence < self.threshold:
+                return 'unsupported'
         choice, confidence = self._choose(
             {'question': question, 'verified_fact': fact},
             'comparison_fact_relevance',
