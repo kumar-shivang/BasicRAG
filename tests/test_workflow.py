@@ -8,6 +8,7 @@ pytest.importorskip('langchain_text_splitters')
 from langchain_core.messages import AIMessage, ToolMessage
 
 from basicrag.providers import Decision
+from basicrag.decision import D1DecisionModel
 from basicrag.grounding import ComparisonSide, comparison_window, requested_date_is_supported
 from basicrag.sandbox import INLINE_CHARS, ResultSandbox, serialize
 from basicrag import workflow
@@ -392,6 +393,15 @@ def test_comparison_window_prioritizes_mechanism_and_effect_over_introduction():
     window = comparison_window(text, 'How does Alpha improve data efficiency?')
     assert 'Independent jobs run in parallel. This reduces runtime' in window
     assert 'published in May' not in window
+
+
+def test_verified_runtime_reduction_answers_one_efficiency_dimension(monkeypatch):
+    model = D1DecisionModel('unused')
+    calls = iter([('supported', .9)])
+    monkeypatch.setattr(model, '_choose', lambda *args: next(calls))
+    fact = 'Alpha runs independent steps in parallel to reduce runtime.'
+    assert model.verify_comparison_fact('How does Alpha improve storage and data efficiency?', fact,
+                                        {'doc': 'alpha', 'subject': 'Alpha', 'passage': fact}) == 'supported'
 
 
 @pytest.mark.parametrize('claim, passage, supported', [

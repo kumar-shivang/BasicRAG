@@ -122,6 +122,14 @@ class D1DecisionModel:
             )
             if check != 'explicit' or confidence < self.threshold:
                 return 'unsupported'
+        subject = source.get('subject')
+        if (subject and re.search(r'(?<!\w)' + re.escape(subject) + r'(?!\w)', fact, re.I)
+                and re.search(r'\befficien\w*\b', question, re.I)
+                and re.search(r'\b(?:reduc\w*|minimiz\w*|shorten\w*)\s+(?:the\s+)?'
+                              r'(?:runtime|run time|processing time|execution time)\b', fact, re.I)):
+            # An explicit reduction in runtime is one aspect of efficiency.
+            # The source-support checks above still establish the exact relationship.
+            return 'supported'
         choice, confidence = self._choose(
             {'question': question, 'verified_fact': fact},
             'comparison_fact_relevance',

@@ -317,11 +317,11 @@ def plan_comparison(generator, question, documents):
     return focused
 
 
-def comparison_window(text, question):
+def comparison_window(text, question, *, width=2):
     """Keep neighboring sentences around the strongest match for this side's question."""
     text = normalized_text(text)
     sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z“"])', text)
-    if len(sentences) <= 2:
+    if len(sentences) <= width:
         return text
     focus = question.casefold()
     terms = set(re.findall(r'\b[a-z0-9]{5,}\b', focus)) - {'sources', 'establish', 'relation', 'differences'}
@@ -337,7 +337,7 @@ def comparison_window(text, question):
         words = set(re.findall(r'\b\w+\b', window.casefold()))
         return 2 * len(words & terms) + 3 * len(words & signals)
 
-    windows = [' '.join(pair) for pair in zip(sentences, sentences[1:])]
+    windows = [' '.join(sentences[start:start + width]) for start in range(len(sentences) - width + 1)]
     return max(windows, key=score)
 
 
@@ -351,9 +351,10 @@ def build_comparison_from_facts(generator, payload, verify_claim, verify_fact, s
         for marker in dict.fromkeys(markers):
             item = passages.get(marker)
             if item and source_text(item):
+                text = comparison_window(source_text(item), side.question)
                 windows.setdefault((item['doc'], tuple(item.get('pages') or [item.get('page')])), []).append({
                     'id': marker, 'document': item['doc'], 'page': item.get('page'),
-                    'text': comparison_window(source_text(item), side.question),
+                    'focus': comparison_window(text, side.question, width=1), 'text': text,
                 })
         # Ask about one page at a time so an adjacent page can supply a different mechanism.
         for page_windows in list(windows.values())[:4]:
@@ -362,7 +363,9 @@ def build_comparison_from_facts(generator, payload, verify_claim, verify_fact, s
                             'Look for a mechanism (what the subject does or how it is structured) and an effect '
                             '(what that changes or enables). Include distinct relevant mechanisms even when '
                             'the document does not use the wording of the question. Prefer how or why a result '
-                            'changes. Name the subject in each fact and write a complete factual sentence. '
+                            'changes. Start with the focus sentence for each window, using its neighbors '
+                            'to resolve references. Name the subject and any named standard or method '
+                            'that explains the requested mechanism, and write a complete sentence. '
                             'Use only readable text in '
                             'the supplied windows. Do not infer a recording practice from isolated values, '
                             'labels or OCR fragments. Include the window ID for each fact. Return an empty '
@@ -386,7 +389,7 @@ def build_comparison_from_facts(generator, payload, verify_claim, verify_fact, s
                 source.update(marker=candidate.window, quote=window['text'], passage=window['text'])
                 if not requested_date_is_supported(side.question, candidate.fact, [source]):
                     continue
-                verdict = verify_fact(side.question, candidate.fact, source)
+                verdict = verify_fact(side.question, candidate.fact, {**source, 'subject': side.subject})
                 if verdict != 'supported':
                     trace.append(f'grounding:comparison_fact:{verdict}')
                     continue
