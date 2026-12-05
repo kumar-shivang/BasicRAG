@@ -439,16 +439,19 @@ def test_comparison_rechecks_source_supported_fact_against_a_narrow_aspect(
         assert calls[-1][1]['verified_fact'] == fact
 
 
-def test_avoiding_an_input_answers_data_efficiency_only_for_the_named_subject(monkeypatch):
+@pytest.mark.parametrize('requirement', [
+    'does not require matched controls', 'works without matched controls', 'works without requiring control data',
+])
+def test_avoiding_an_input_answers_data_efficiency_only_for_the_named_subject(monkeypatch, requirement):
     model = D1DecisionModel('unused')
     monkeypatch.setattr(model, '_choose', lambda state, name, *args: {
         'comparison_fact_support': ('supported', .9),
         'comparison_fact_relevance': ('irrelevant', .9),
     }[name])
     question = 'How does Alpha handle data and compute efficiency?'
-    source = {'doc': 'comparison.pdf', 'subject': 'Alpha', 'passage': 'Alpha does not require matched controls.'}
-    assert model.verify_comparison_fact(question, 'Alpha does not require matched controls.', source) == 'supported'
-    source['passage'] = 'Beta does not require matched controls.'
+    source = {'doc': 'comparison.pdf', 'subject': 'Alpha', 'passage': f'Alpha {requirement}.'}
+    assert model.verify_comparison_fact(question, source['passage'], source) == 'supported'
+    source['passage'] = f'Beta {requirement}.'
     assert model.verify_comparison_fact(question, source['passage'], source) == 'irrelevant'
 
 

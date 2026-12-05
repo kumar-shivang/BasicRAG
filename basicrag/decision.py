@@ -131,7 +131,7 @@ class D1DecisionModel:
                 return 'supported'
             if (re.search(r'\bdata\b', question, re.I)
                     and re.search(r"\b(?:does not (?:need|require)|doesn't (?:need|require)|"
-                                  r"without (?:needing |requiring )?)\s+(?:matched |additional |separate )?"
+                                  r"without(?: needing| requiring)?)\s+(?:matched |additional |separate )?"
                                   r"(?:control(?:s| data| samples)?|input data|duplicate inputs)\b", fact, re.I)):
                 return 'supported'
         choice, confidence = self._choose(
