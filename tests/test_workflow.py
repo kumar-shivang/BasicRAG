@@ -238,6 +238,8 @@ def test_incomplete_comparison_recovers_each_source_before_drafting_a_contrast()
     class GroundedGenerator:
         def invoke(self, messages, *, format):
             payload = json.loads(messages[-1][1])
+            if 'sides' in format['properties']:
+                return AIMessage(content='{"sides":[]}')
             if 'excerpt' in format['properties']:
                 snippet = payload['evidence'][0]['excerpts']
                 return AIMessage(content=json.dumps({
@@ -264,6 +266,57 @@ def test_incomplete_comparison_recovers_each_source_before_drafting_a_contrast()
     assert 'Alpha saves space while Beta saves time.' in result['answer']
     assert result['answer'].count('p. 1') == result['answer'].count('p. 2') == 2
     assert result['trace'].count('grounding:comparison_quote_verified') == 2
+
+
+def test_comparison_searches_and_verifies_each_side_separately():
+    searches, checks = [], []
+
+    class PairCorpus(Corpus):
+        def catalog(self):
+            return ['alpha.pdf', 'beta.pdf']
+
+        def hybrid(self, query, k=8, *, document_id=None, diversify=False):
+            searches.append((query, document_id))
+            if query == 'Alpha disk storage' and document_id == 'alpha.pdf':
+                return [{'doc': 'alpha.pdf', 'page': 5, 'text': 'Alpha saves disk space.'}]
+            return [{'doc': 'beta.pdf', 'page': 2, 'text': 'Beta only appears in the index.'}]
+
+    class GroundedGenerator:
+        def invoke(self, messages, *, format):
+            payload = json.loads(messages[-1][1])
+            if 'sides' in format['properties']:
+                return AIMessage(content=json.dumps({'sides': [
+                    {'subject': 'Alpha', 'question': 'How does Alpha improve efficiency?',
+                     'query': 'Alpha disk storage', 'document': 'alpha.pdf'},
+                    {'subject': 'Beta', 'question': 'How does Beta improve efficiency?',
+                     'query': 'Beta processing', 'document': 'beta.pdf'},
+                ]}))
+            if 'excerpt' in format['properties']:
+                snippet = payload['evidence'][0]['excerpts']
+                return AIMessage(content=json.dumps({
+                    'excerpt': next(iter(snippet)), 'quote': next(iter(snippet.values())),
+                }))
+            return AIMessage(content='{"claims":[],"complete":false,"missing":[]}')
+
+    class GroundedDecisions(Decisions):
+        def verify_claim(self, question, claim, sources):
+            return False
+
+        def verify_excerpt(self, question, source):
+            checks.append((question, source['doc']))
+            return question == 'How does Alpha improve efficiency?' and source['page'] == 5
+
+    graph = build_graph(PairCorpus(), GroundedDecisions(), GroundedGenerator(), max_rounds=1,
+                        agent_model=Planner([], []))
+    result = graph.invoke({'question': 'Compare how Alpha and Beta improve efficiency.'})
+
+    assert ('Alpha disk storage', 'alpha.pdf') in searches
+    assert ('Beta processing', 'beta.pdf') in searches
+    assert checks == [('How does Alpha improve efficiency?', 'alpha.pdf'),
+                      ('How does Beta improve efficiency?', 'beta.pdf')]
+    assert '“Alpha saves disk space.” [alpha.pdf, p. 5]' in result['answer']
+    assert 'do not establish “Beta”' in result['answer']
+    assert 'appears in the index' not in result['answer']
 
 
 @pytest.mark.parametrize('claim, passage, supported', [

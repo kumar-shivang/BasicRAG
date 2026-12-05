@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
 from .grounding import (NO_ANSWER, PARTIAL_ANSWER, draft_answer, exact_source_quote,
-                        normalized_text, recover_comparison, requested_date_is_supported, source_text)
+                        normalized_text, plan_comparison, recover_comparison, requested_date_is_supported, source_text)
 from .providers import Decision, DecisionModel
 from .sandbox import INLINE_CHARS, ResultSandbox, serialize
 from .store import COMMON_QUERY_WORDS, Corpus, mentioned_documents
@@ -292,19 +292,24 @@ def answer_payload(question, mode, evidence, todos, outline=None, recorded_facts
             'recorded_facts': records}
 
 
-def generate_grounded(generator, payload, verify_claim, verify_excerpt=None):
-    claims, complete, gaps, trace = draft_answer(generator, payload, ANSWER_SYSTEM, verify_claim, verify_excerpt)
+def generate_grounded(generator, payload, verify_claim, verify_excerpt=None, *, comparison_sides=()):
     comparison = any(section['id'] == 'comparison' for section in payload.get('outline', []))
-    if comparison and not any(claim.get('section') == 'comparison' for claim in claims):
-        complete = False
-    if verify_excerpt and comparison and not complete:
-        recovered, covered, missing, details = recover_comparison(generator, payload, verify_claim, verify_excerpt)
-        if recovered:
-            known = {claim['text'] for claim in claims}
-            claims.extend(claim for claim in recovered if claim['text'] not in known)
-            complete = covered or complete
-            gaps = [] if complete else missing or gaps
-        trace.extend(details)
+    if comparison_sides:
+        claims, complete, gaps, trace = recover_comparison(
+            generator, payload, verify_claim, verify_excerpt, comparison_sides,
+        )
+    else:
+        claims, complete, gaps, trace = draft_answer(generator, payload, ANSWER_SYSTEM, verify_claim, verify_excerpt)
+        if comparison and not any(claim.get('section') == 'comparison' for claim in claims):
+            complete = False
+        if verify_excerpt and comparison and not complete:
+            recovered, covered, missing, details = recover_comparison(generator, payload, verify_claim, verify_excerpt)
+            if recovered:
+                known = {claim['text'] for claim in claims}
+                claims.extend(claim for claim in recovered if claim['text'] not in known)
+                complete = covered or complete
+                gaps = [] if complete else missing or gaps
+            trace.extend(details)
     if not claims:
         answer = ('I could not verify an answer against the retrieved sources.'
                   if 'grounding:invalid_draft' in trace else NO_ANSWER)
@@ -624,8 +629,42 @@ def build_graph(corpus: Corpus, decisions: DecisionModel, generator, max_rounds=
                 return {'answer': NO_ANSWER, 'citations': []}
             payload = answer_payload(s['question'], mode, s['evidence'], s['todos'], s['outline'], s['recorded_facts'])
             if mode != 'direct' and verify_claim is not None:
-                result = generate_grounded(generator, payload, verify_claim, verify_excerpt)
-                result['trace'] = [*s['trace'], *result['trace']]
+                comparison_sides, comparison_hits = [], []
+                calls, trace = s['calls'], list(s['trace'])
+                if (verify_excerpt and max_calls - calls >= 2
+                        and any(section['id'] == 'comparison' for section in s['outline'])):
+                    documents = {Path(doc).name: doc for doc in corpus.catalog()}
+                    for side in plan_comparison(generator, s['question'], sorted(documents)):
+                        document = documents.get(side.document)
+                        scope = {'document_id': document} if document else {}
+                        calls += 1
+                        try:
+                            hits = corpus.hybrid(side.query, k=4, **scope)
+                        except (RuntimeError, ValueError):
+                            hits = corpus.search(side.query, k=4, **scope)
+                        markers = []
+                        for hit in passage_preview(hits, 4, side.query):
+                            comparison_hits.append(hit)
+                            hit = {**hit, 'doc': Path(hit['doc']).name, 'tool': 'comparison_search'}
+                            passage = next((item for item in payload['evidence']
+                                            if item.get('id') and item['id'] == hit.get('id')
+                                            and item.get('text') == hit['text']), None)
+                            if passage is None:
+                                passage = {**hit, 'source_marker': f'E{len(payload["evidence"]) + 1}'}
+                                payload['evidence'].append(passage)
+                            if passage['source_marker'] not in markers:
+                                markers.append(passage['source_marker'])
+                        comparison_sides.append((side, markers))
+                        trace.append('grounding:comparison_search')
+                result = generate_grounded(
+                    generator, payload, verify_claim, verify_excerpt, comparison_sides=comparison_sides,
+                )
+                result['trace'] = [*trace, *result['trace']]
+                result['calls'] = calls
+                if comparison_hits:
+                    result['evidence'] = collect_evidence(
+                        s['evidence'], comparison_hits, 'comparison_search', max_evidence_chars, prioritized=True,
+                    )
                 return result
             system = ANSWER_SYSTEM + ' Cite each material claim with its evidence marker in brackets, such as [E1].'
             response = generator.invoke([('system', system), ('human', serialize(payload))])
