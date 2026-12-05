@@ -153,6 +153,11 @@ class D1DecisionModel:
                 and re.search(r'\b(?:data|metadata|records)\b', question, re.I)
                 and re.search(r'\b(?:convert\w*|encod\w*|structur\w*|organiz\w*|represent\w*)\b', fact, re.I)
                 and re.search(r'\b(?:format|schema|template|representation|data model)\b', fact, re.I)):
+            # For a near-tie on the broad question, prefer the more specific check.
+            # Source support has already passed at its original threshold.
+            aspect_threshold = self.threshold
+            if confidence <= .55:
+                aspect_threshold = min(self.threshold, max(.70, self.threshold - .05))
             choice, confidence = self._choose(
                 {'aspect_question': 'What format, template, or representation is used to organize the data?',
                  'subject': subject, 'requested_scope': question, 'verified_fact': fact,
@@ -165,7 +170,7 @@ class D1DecisionModel:
                 {'answers': 'It states what format or organization is used within scope.',
                  'does_not_answer': 'It does not establish the requested format or is out of scope.'},
             )
-            if choice == 'answers' and confidence >= self.threshold:
+            if choice == 'answers' and confidence >= aspect_threshold:
                 return 'supported'
         return 'irrelevant'
 

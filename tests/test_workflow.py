@@ -439,6 +439,18 @@ def test_comparison_rechecks_source_supported_fact_against_a_narrow_aspect(
         assert calls[-1][1]['verified_fact'] == fact
 
 
+@pytest.mark.parametrize('broad_confidence, expected', [(.51, 'supported'), (.82, 'irrelevant')])
+def test_narrow_aspect_can_resolve_an_uncertain_general_rejection(monkeypatch, broad_confidence, expected):
+    model = D1DecisionModel('unused')
+    choices = iter([('supported', .9), ('irrelevant', broad_confidence), ('answers', .708)])
+    monkeypatch.setattr(model, '_choose', lambda *args: next(choices))
+    fact = 'The service converts experiment metadata from tabular records to a named format.'
+    assert model.verify_comparison_fact(
+        'How is data structured in healthcare systems?', fact,
+        {'doc': 'study.pdf', 'subject': 'healthcare systems', 'passage': fact},
+    ) == expected
+
+
 @pytest.mark.parametrize('requirement', [
     'does not require matched controls', 'works without matched controls', 'works without requiring control data',
 ])
